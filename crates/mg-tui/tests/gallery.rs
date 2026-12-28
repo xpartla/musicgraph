@@ -53,7 +53,7 @@ fn limited_terminals_get_no_24_bit_colour() {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "timing is checked in release builds")]
+#[ignore = "performance; run in release"]
 fn a_frame_takes_under_5_ms() {
     let mut terminal = terminal(200, 50);
     let frames = 200;

@@ -98,8 +98,8 @@ Implement, one file each:
 - **Extra file:** `text.rs`, private, measures and shortens text the way ratatui
   draws it.
 - **Speed:** a gallery frame at 200×50, 256-colour conversion included, takes
-  1.1 to 2.5 ms in release, depending on what else runs. The test is ignored in debug builds and is run by
-  `scripts/test-ignored.sh`.
+  1.1 to 2.5 ms in release, depending on what else runs. The test is marked
+  `#[ignore]` and is run by `scripts/test-ignored.sh`.
 - **tmux run** (`mg-07`) at 160×45 and 100×30: every widget is present and
   labelled, nothing overlaps, the picture changes between captures, `q` gives
   `exit=0`. With `COLORTERM=truecolor` the capture has only 24-bit colours
@@ -119,3 +119,8 @@ Implement, one file each:
   cube in `palette_entries_are_the_nearest`. Six were conditions that made no
   difference to the result; they were removed from `TimeAxis::span`,
   `LaneFrame`, `LineWidget`, `TimeRuler::render` and `format_time`.
+- **Fix: the frame time was never checked automatically.**
+  `a_frame_takes_under_5_ms` was ignored only in debug builds, so
+  `scripts/test-ignored.sh`, which runs just the ignored tests of a release
+  build, left it out. It now has a plain `#[ignore]`, and the nightly run and
+  `scripts/verify-milestone.sh` include it.
