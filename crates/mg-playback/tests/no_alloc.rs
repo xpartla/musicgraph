@@ -1,7 +1,8 @@
 //! The audio callback must not touch the allocator, not even to free memory.
 //!
 //! The checking allocator aborts the whole program on a violation, so this test
-//! has a file of its own. It only checks in debug builds.
+//! has a file of its own. The default features of `assert_no_alloc` are off because
+//! they turn the check off in release builds.
 
 // Helpers outside test functions may unwrap too.
 #![allow(clippy::unwrap_used)]

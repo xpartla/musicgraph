@@ -95,8 +95,8 @@ All with `NullBackend`:
   target for as long. It never steps back except by a seek.
 - `position()` moves in steps of one device block, 46 ms.
 
-**Real-time safety**: `tests/no_alloc.rs` aborts if the callback allocates or
-frees; removing the list that keeps replaced buffers alive makes it fail. One
+**Real-time safety**: `tests/no_alloc.rs` aborts, in debug and release builds, if
+the callback allocates or frees; removing the list that keeps replaced buffers alive makes it fail. One
 exception: `arc-swap` allocates once per thread, in the first callback, which is
 normally silent.
 
