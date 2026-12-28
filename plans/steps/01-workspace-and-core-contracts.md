@@ -157,7 +157,8 @@ quality gates and the release tooling.
   the budgets in `scripts/disk.sh` stay as they are.
 - **Checks.** `make check` runs the same commands as the CI job `checks`,
   including the branch policy tests.
-- **CI run:** recorded in the next commit
+- **CI run:** https://github.com/xpartla/musicgraph/actions/runs/52274222536 (`checks`
+  1m49s, `branch-policy` 6s, both green)
 
 ### Contract changes
 
