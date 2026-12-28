@@ -39,11 +39,13 @@ bugfix/slug ─────┘                     ▲                  │
 | "Fix: …" or a bug report | follow "Fixing a bug" |
 | "Prepare release vX.Y.Z" | follow "Preparing a release" |
 | "Review pull request N" | follow "Independent review" |
+| "Orchestrate steps 02, 03, 04", "Orchestrate the ready steps", "Orchestrate to milestone A" | follow "Orchestrating steps" |
 | what is done, what was last, what is next | follow "Progress questions" |
 
 If you are asked to implement something that is neither a plan step nor a bug
 fix, ask which step it belongs to. Do not pick a step yourself and do not work
-on more than one.
+on more than one. The orchestrator is the one exception: it chooses steps from
+`plans/status.sh` and runs several at once, through subagents.
 
 ## Progress questions
 
@@ -230,6 +232,93 @@ After the user merges the release, the release branch is deleted
 automatically. If `develop` still lacks anything from it, the nightly check
 reports it.
 
+## Orchestrating steps
+
+The orchestrator runs several steps in parallel through subagents and lands
+their pull requests one after another. It coordinates only: it does not
+implement, review or fix anything itself, and it does not edit files or
+switch branches in its own checkout. The one change it makes there is
+`git pull --ff-only` on `develop`, so that `plans/status.sh` reads current
+files. Every rule in this file applies to its subagents, and the orchestrator
+is responsible for them following it.
+
+Three forms of the request:
+
+| Request | Meaning |
+|---|---|
+| `Orchestrate steps 02, 03, 04.` | exactly those steps, once |
+| `Orchestrate the ready steps.` | every step `plans/status.sh` lists as ready now, once |
+| `Orchestrate to milestone A.` | batch after batch, starting steps as they become ready, until the milestone is complete and its release pull request is open |
+
+1. Choose the batch. Start from an up-to-date `develop` and run
+   `plans/status.sh`. A step may be started only if it is marked READY there.
+   If the user named a step that is not ready, say so and leave it out. Run at
+   most six steps at once. Run `scripts/disk.sh` first; if it fails, run
+   `scripts/worktree.sh prune` and tell the user if it still fails.
+2. Start the authors. For each step, create its worktree with
+   `scripts/worktree.sh new feature/<NN-slug>` (the slug is the step file's
+   name without `.md`), then start one background subagent with exactly this
+   brief, filled in:
+
+   > Your checkout is `<absolute worktree path>`. Run every command from there
+   > and edit files only there. Read `CLAUDE.md` and `plans/PLAN.md` in that
+   > checkout, then implement step NN following "Implementing a step", up to
+   > an open pull request with every check green. Do not start a reviewer and
+   > do not merge. Report the pull request number, what you verified, and
+   > anything you could not verify.
+
+   Start all the authors of a batch at the same time.
+3. Review. When an author reports its pull request, start a fresh subagent
+   with exactly this brief:
+
+   > Review pull request N following "Independent review" in
+   > `<worktree path>/CLAUDE.md`. The step file is
+   > `<worktree path>/plans/steps/<file>`. Work in `<worktree path>` and do
+   > not change any tracked file there.
+
+   Give the reviewer nothing else: not the author's report, not your own
+   opinion. Use a new reviewer for every review. If changes are needed, send
+   the findings to the same author subagent, so it keeps its context, and have
+   the pull request reviewed again after the fix.
+4. Land pull requests one at a time. The merge script accepts a branch only if
+   it contains the latest `develop` and its review is newer than its last
+   push, so every merge makes the other open pull requests out of date.
+   Therefore keep a queue, and update only the pull request at the front:
+   - if `develop` has moved, have its author run
+     `git fetch origin && git merge origin/develop`, push, and wait for green
+     checks;
+   - get a fresh review pass; after a clean update the reviewer need only
+     confirm that the update changed nothing in the step's own files and that
+     the checks are green;
+   - have the author run `scripts/merge-pr.sh <N>`, wait for the run on
+     `develop` to be green, and run `cargo clean` in its checkout.
+   Put first the pull request that unblocks the most waiting steps. Authors
+   and reviewers of the other steps keep working while one lands.
+5. After each merge: `git pull --ff-only`, `scripts/worktree.sh prune`,
+   `scripts/disk.sh`, `plans/status.sh`. When orchestrating to a milestone,
+   start every step that has become ready, within the limit of six.
+6. Milestone. When `plans/status.sh` shows the milestone complete, give one
+   subagent the task "Prepare release vX.Y.Z" in a worktree of its own
+   (`feature/release-vX.Y.Z`), following "Preparing a release". When the
+   release pull request is open with green checks, tell the user.
+7. When something goes wrong:
+   - A subagent reaches a case under "When you must stop and ask the user":
+     pause that step only, keep the others going, and pass the question to
+     the user at once, in the subagent's own words.
+   - `develop` goes red after a merge: the author of that pull request fixes
+     it through a `bugfix/*` branch and the same gate. Nothing else lands
+     until `develop` is green.
+   - A subagent fails or stops answering: start a new one in the same
+     checkout with the same brief plus "Continue from the current state of
+     this branch; read its commits and the step file's status first."
+   - Never work around a failing check, a reviewer's finding or a rule to
+     keep the batch moving.
+8. Report. When the batch or the milestone is finished, and whenever the user
+   asks: one table with each step, its pull request, whether it is merged,
+   and anything left unverified; then the "For the milestone review" items
+   collected from the pull requests; then the output of `plans/status.sh`
+   and which steps are ready next.
+
 ## When you must stop and ask the user
 
 - An acceptance item or a threshold cannot be met.
@@ -385,6 +474,21 @@ cd ../musicgraph-wt/feature-04-dsp-basics && claude        # prompt: Implement s
 A bug fix works the same way with `bugfix/<slug>` and the prompt
 `Fix: <description>`. For a fix to a pending release, add
 `--from origin/release/vX.Y.Z`.
+
+To run several steps without opening a terminal for each, start one session in
+the main folder, on an up-to-date `develop`, and give it one line:
+
+```bash
+git switch develop && git pull
+claude        # prompt: Orchestrate the ready steps.
+              #     or: Orchestrate steps 02, 03, 04, 07, 22.
+              #     or: Orchestrate to milestone A.
+```
+
+It creates the worktrees, starts an agent per step, has each pull request
+reviewed, lands them one after another and cleans up. A step that is likely
+to need your help (step 06 is the main candidate) can still be run in its own
+terminal at the same time; leave it out of the orchestrator's list.
 
 You are asked to act in two situations only:
 
