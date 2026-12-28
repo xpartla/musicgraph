@@ -248,7 +248,12 @@ Three forms of the request:
 |---|---|
 | `Orchestrate steps 02, 03, 04.` | exactly those steps, once |
 | `Orchestrate the ready steps.` | every step `plans/status.sh` lists as ready now, once |
-| `Orchestrate to milestone A.` | batch after batch, starting steps as they become ready, until the milestone is complete and its release pull request is open |
+| `Orchestrate to milestone A.` | batch after batch, starting that milestone's own unfinished steps as they become ready, until the milestone is complete and its release pull request is open |
+| `Orchestrate to milestone A and step 06.` | the same, plus the extra steps named |
+
+A milestone's own steps are the ones `plans/status.sh` lists as "missing" on
+that milestone's line. Steps that belong only to a later milestone are not
+started, even when they are ready, unless the user names them.
 
 1. Choose the batch. Start from an up-to-date `develop` and run
    `plans/status.sh`. A step may be started only if it is marked READY there.
@@ -296,7 +301,8 @@ Three forms of the request:
    and reviewers of the other steps keep working while one lands.
 5. After each merge: `git pull --ff-only`, `scripts/worktree.sh prune`,
    `scripts/disk.sh`, `plans/status.sh`. When orchestrating to a milestone,
-   start every step that has become ready, within the limit of six.
+   start each of that milestone's steps, and each extra step the user named,
+   as soon as it becomes ready, within the limit of six. Start nothing else.
 6. Milestone. When `plans/status.sh` shows the milestone complete, give one
    subagent the task "Prepare release vX.Y.Z" in a worktree of its own
    (`feature/release-vX.Y.Z`), following "Preparing a release". When the
@@ -483,7 +489,11 @@ git switch develop && git pull
 claude        # prompt: Orchestrate the ready steps.
               #     or: Orchestrate steps 02, 03, 04, 07, 22.
               #     or: Orchestrate to milestone A.
+              #     or: Orchestrate to milestone A and step 06.
 ```
+
+"To milestone A" runs only that milestone's steps; later steps wait unless you
+name them.
 
 It creates the worktrees, starts an agent per step, has each pull request
 reviewed, lands them one after another and cleans up. A step that is likely
