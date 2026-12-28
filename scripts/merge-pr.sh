@@ -7,6 +7,7 @@
 #   feature/*, bugfix/* into develop    squash, source branch deleted
 #   bugfix/* into release/*             squash, source branch deleted
 #   release/* into develop              merge commit, source branch kept
+#                                       (allowed when develop has moved on)
 #   anything into main                  always refused
 #
 # Afterwards it waits for the CI run on the target branch.
@@ -24,7 +25,7 @@ refuse() { echo "refused: $*" >&2; exit 1; }
 
 repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 pr="$(gh pr view "$number" --repo "$repo" --json \
-  state,isDraft,isCrossRepository,title,body,headRefName,baseRefName,headRefOid,comments)"
+  state,mergeable,isDraft,isCrossRepository,title,body,headRefName,baseRefName,headRefOid,comments)"
 field() { jq -r ".$1" <<<"$pr"; }
 head="$(field headRefName)"
 base="$(field baseRefName)"
@@ -57,13 +58,16 @@ gate="$(gh api "repos/$repo/actions/runs/$(jq -r '.[-1].id' <<<"$runs")/jobs?per
 [[ $gate == success ]] || refuse "the gate check is not green on the latest commit (it is: $gate)."
 
 # Up to date with the target.
+bypass=()
 behind="$(gh api "repos/$repo/compare/$base...$sha" | jq -r .behind_by)"
 if [[ $behind != 0 ]]; then
-  if $merge_back; then
-    refuse "$base has moved on by $behind commit(s) since $head was cut, and a release branch" \
-      "must not take them in. The owner has to merge this one, with a merge commit."
-  fi
-  refuse "the branch lacks $behind commit(s) of $base. Run: git fetch origin && git merge origin/$base, then push."
+  $merge_back || refuse "the branch lacks $behind commit(s) of $base. Run: git fetch origin && git merge origin/$base, then push."
+  # A release branch must not take in develop, so a merge-back can be behind. The
+  # owner allows bypassing the up-to-date rule for this case only. The bypass
+  # skips every rule on GitHub, but the gate was checked above.
+  [[ $(field mergeable) == MERGEABLE ]] ||
+    refuse "$head does not merge cleanly into $base (GitHub says: $(field mergeable); if UNKNOWN, try again)."
+  bypass=(--admin)
 fi
 
 # The review. Commit dates are set by the author's machine, so the time that
@@ -85,7 +89,8 @@ fi
 
 # --repo keeps gh away from the local checkout, which may be a worktree.
 if $merge_back; then
-  gh pr merge "$number" --repo "$repo" --match-head-commit "$sha" --merge --subject "$title" --body "$body"
+  gh pr merge "$number" --repo "$repo" --match-head-commit "$sha" --merge "${bypass[@]}" \
+    --subject "$title" --body "$body"
   # The repository deletes merged branches automatically; this one must stay.
   if ! gh api "repos/$repo/git/ref/heads/$head" >/dev/null 2>&1; then
     gh api --method POST "repos/$repo/git/refs" -f "ref=refs/heads/$head" -f "sha=$sha" >/dev/null

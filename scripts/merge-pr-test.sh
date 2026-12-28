@@ -30,7 +30,7 @@ chmod +x "$dir/bin/gh"
 # A pull request that may be merged. Each test then breaks one thing.
 reset() { # source, target
   rm -rf "$dir/fake" && mkdir "$dir/fake" && cd "$dir/fake"
-  jq -n --arg head "$1" --arg base "$2" '{state: "OPEN", isDraft: false, isCrossRepository: false,
+  jq -n --arg head "$1" --arg base "$2" '{state: "OPEN", mergeable: "MERGEABLE", isDraft: false, isCrossRepository: false,
     title: "Step 99: A title", body: "What it does.", headRefName: $head, baseRefName: $base, headRefOid: "head-sha",
     comments: [{authorAssociation: "OWNER", createdAt: "2026-01-01T12:00:00Z", body: "Independent review: pass\n\nRan it."}]}' >pr.json
   echo '{"workflow_runs":[{"id":10,"status":"completed","created_at":"2026-01-01T11:00:00Z","pull_requests":[{"number":7}]}]}' >runs.json
@@ -98,7 +98,16 @@ refused "no gate job" "it is: missing"
 reset feature/x develop; edit compare.json '.behind_by = 2'
 refused "behind its target" "lacks 2 commit(s)"
 reset release/v0.1.0 develop; edit compare.json '.behind_by = 2'
-refused "merge-back while develop moved on" "The owner has to merge this one"
+merged "merge-back while develop moved on" "--merge --admin --subject"
+reset release/v0.1.0 develop
+merged "merge-back while develop has not moved" "--merge --subject"
+label="  without the bypass" expect 1 "" grep -e --admin merges
+reset bugfix/x release/v0.1.0; edit compare.json '.behind_by = 2'
+refused "fix behind its release branch" "lacks 2 commit(s)"
+reset release/v0.1.0 develop; edit compare.json '.behind_by = 2'; edit jobs-10.json '.jobs[1].conclusion = "failure"'
+refused "merge-back with a red gate, develop moved on" "it is: failure"
+reset release/v0.1.0 develop; edit compare.json '.behind_by = 2'; edit pr.json '.mergeable = "CONFLICTING"'
+refused "merge-back with conflicts" "does not merge cleanly"
 reset feature/x develop; edit pr.json '.comments = []'
 refused "no review" "no independent review"
 reset feature/x develop; edit pr.json '.comments[0].createdAt = "2026-01-01T10:59:59Z"'

@@ -479,7 +479,8 @@ all of these hold. The script checks the ones a script can check.
 2. The `gate` check is green on the latest commit.
 3. The branch contains the current tip of `develop` (merge `develop` into the
    branch; never rebase or force-push). If that brought in changes, the checks
-   ran again and are green.
+   ran again and are green. Fixes merged back from a release branch are
+   exempt: that branch must not take in `develop`.
 4. An independent review passed after the latest commit: a fresh agent that
    did not write the code, following the protocol in `CLAUDE.md`, posted
    `Independent review: pass` on the pull request.

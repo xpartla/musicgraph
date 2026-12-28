@@ -221,7 +221,9 @@ Fixing a problem the user finds in a pending release:
 2. Straight afterwards, bring the fix back to `develop`: open a pull request
    from `release/vX.Y.Z` into `develop` titled `Merge release vX.Y.Z fixes
    back`, and merge it with a merge commit (the merge script does this for a
-   release branch). A fix must never exist only on the release branch.
+   release branch). This works even when `develop` has moved on; do not merge
+   `develop` into the release branch. A fix must never exist only on the
+   release branch.
 3. New features never go into a release branch.
 
 After the user merges the release, the release branch is deleted
