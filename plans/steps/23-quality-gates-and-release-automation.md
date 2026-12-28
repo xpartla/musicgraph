@@ -214,23 +214,24 @@ fail for the right reason, not just to pass.
 - "After the latest commit" is measured from when CI first saw the commit,
   because commit dates come from the author's machine. Only comments by people
   with access count, and the latest review decides.
-- **Merge-backs can get stuck.** Task 12 requires every branch to contain its
-  target's tip, but a release branch must never take in `develop`. Once `develop`
-  has moved on, the script therefore refuses the merge-back and the owner has to
-  merge it. Relaxing this is the owner's decision.
+- **Merge-backs may be behind `develop`.** A release branch must never take in
+  `develop`, so a merge-back could get stuck once `develop` had moved on. The
+  owner decided that agents may merge it anyway. Only then does the script use
+  the administrator bypass, after checking that the gate is green and there are
+  no conflicts. `merge-pr-test.sh` covers this.
 
 **Nightly**
 
-- GitHub runs schedules only from the default branch, which is `main`, so there
-  are no scheduled runs until the first release or until `develop` becomes the
-  default branch. Manual runs work now (https://github.com/xpartla/musicgraph/actions/runs/52278580527), so
-  `verify-milestone.sh` is not affected.
+- GitHub runs schedules only from the default branch. The owner made `develop`
+  the default, so scheduled runs start now instead of after the first release.
 - The first full run left 28 of 317 mutants in `mg-core` alive, all in
   `testsignal.rs`; see the note in step 01. The nightly stays red until a
   `bugfix/` branch deals with them.
 
-**Repository settings: not applied yet.** They come after this pull request is
-merged. `scripts/repository-settings.sh show` prints them, `apply` sets them:
+**Repository settings**, applied on 2026-12-28 after the merge. A direct push to
+`develop` and to a test release branch was rejected; creating the release branch
+was allowed. `scripts/repository-settings.sh show` prints the rules and `apply`
+sets them:
 
 - Rulesets for `develop`, `main` and `release/*`: pull requests only, the `gate`
   check from GitHub Actions required, no force pushes. `develop` and `main` also
