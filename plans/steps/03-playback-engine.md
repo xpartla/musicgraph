@@ -1,7 +1,7 @@
 # Step 03 — Playback engine
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 02, 04, 06, 07, 22
+Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 04, 06, 07, 22
 Owns: `crates/mg-playback/`
 
 ## Goal
@@ -51,7 +51,7 @@ All with `NullBackend`:
 - With capture on, `take_captured()` returns exactly the frames rendered, in
   order, including across a seek and a mute.
 - Nothing in the default test run opens a sound device (CI has none).
-- A manual example `cargo run -p mg-playback --example beep` plays a 1 s tone
+- For the milestone review (does not block merging): `cargo run -p mg-playback --example beep` plays a 1 s tone
   on the real device (for the human to run).
 
 ## Notes

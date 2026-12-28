@@ -1,7 +1,7 @@
 # Step 06 — ONNX stem separation
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 02, 03, 04, 07, 22
+Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 04, 07, 22
 Owns: `crates/mg-separate/`, `.github/workflows/model-tests.yml`, the runtime-library part of `scripts/package-release.sh`
 
 ## Goal
@@ -48,7 +48,7 @@ from Rust. No Python anywhere. This is the highest-risk step; start it first.
 - Same input twice gives the same output.
 - Missing model with no network gives a clear error naming the expected path.
 - The example prints the real-time factor; record it in "Decisions".
-- A human listens to stems from a real track in `assets/` (manual check).
+- For the milestone review (does not block merging): stems from a real track sound plausible.
 
 ## End-to-end
 

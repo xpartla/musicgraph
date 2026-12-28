@@ -185,9 +185,10 @@ CLI: `musicgraph <file> [--from 7:42] [--to 7:52] [--stems <dir>] [--no-audio]
 
 1. Work on one step, on a branch named `feature/NN-slug` created from
    `develop` (in its own git worktree when other agents are active). Push that
-   branch and open a pull request into `develop`. Never commit to, merge into
-   or push `develop` or `main`, and never force-push; the human merges. The
-   full branch model is in section 13.
+   branch and open a pull request into `develop`. When the merge gate in
+   section 13 is satisfied, merge it yourself with `scripts/merge-pr.sh`.
+   Never push directly to `develop` or `main`, never force-push, and never
+   merge anything into `main`; only the human does that.
 2. Edit only the paths listed under "Owns" in your step. If you need something
    outside them, prefer a wrapper in your own code.
 3. Contract changes: if a type or signature in section 4 must change, make the
@@ -199,9 +200,10 @@ CLI: `musicgraph <file> [--from 7:42] [--to 7:52] [--stems <dir>] [--no-audio]
    every layer in section 12 that applies to your step.
 6. Definition of done: the acceptance list passes; `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets -- -D warnings` and
-   `cargo test --workspace` are clean; the step's "End-to-end" section is
-   done; a pull request into `develop` is open with every check green; public
-   items have doc comments.
+   `cargo test --workspace` are clean; the step's "End-to-end" section and its
+   row in the section 12 table are done; public items have doc comments; the
+   pull request passed the merge gate, is merged into `develop`, and the CI
+   run on `develop` after the merge is green.
 7. Never commit audio files or model files. `assets/` and model caches are
    git-ignored.
 8. Do not pin crate versions from memory. Add with `cargo add` and read the
@@ -217,13 +219,14 @@ grouping.
 
 | Wave | Step | Depends on | Notes |
 |---|---|---|---|
-| 0 | 01 workspace and core contracts | none | serial; unlocks everything |
-| 1 | 02 decode and resample | 01 | |
-| 1 | 03 playback engine | 01 | |
-| 1 | 04 DSP basics | 01 | |
-| 1 | 06 ONNX separation | 01 | highest risk; start first |
-| 1 | 07 TUI widgets | 01 | |
-| 1 | 22 end-to-end harness | 01 | numbered late; needed by 08 |
+| 0 | 01 workspace and core contracts | none | serial; merged by the human |
+| 0 | 23 quality gates and release automation | 01 | serial; numbered late; merged by the human; everything after it merges through its gate |
+| 1 | 02 decode and resample | 01, 23 | |
+| 1 | 03 playback engine | 01, 23 | |
+| 1 | 04 DSP basics | 01, 23 | |
+| 1 | 06 ONNX separation | 01, 23 | highest risk; start first |
+| 1 | 07 TUI widgets | 01, 23 | |
+| 1 | 22 end-to-end harness | 01, 23 | numbered late; needed by 08 |
 | 2 | 05 musical DSP features | 04 | |
 | 2 | 08 app shell, single lane | 02, 03, 04, 07, 22 | integration point; milestone A |
 | 2 | 09 project cache and pipeline | 02 | uses a fake separator until 06 lands |
@@ -240,9 +243,9 @@ grouping.
 | 5 | 20 validation suite | 09–18 | fixture work can start after 09 |
 | stretch | 21 guitar pan split | 14, 06 | optional |
 
-Peak parallelism is six agents in wave 1 and five in wave 2. Steps 01, 08 and
-14 are the choke points and should each have a single owner. The critical path
-is 01 → 02/03/04/07/22 → 08 → 14 → 16/17/18 → 19. Separation (06) is deliberately off
+Peak parallelism is six agents in wave 1 and five in wave 2. Steps 01, 23, 08
+and 14 are the choke points and should each have a single owner. The critical
+path is 01 → 23 → 02/03/04/07/22 → 08 → 14 → 16/17/18 → 19. Separation (06) is deliberately off
 the critical path: until it lands, everything is developed against `--stems`.
 
 Why parallel work is safe: each step owns a crate or a single module file;
@@ -278,30 +281,45 @@ exporting video, terminal image protocols, Windows-native and macOS testing.
 
 1. System packages (done):
    `sudo apt install build-essential pkg-config libasound2-dev libasound2-plugins`
-2. Repository, GitHub remote and initial commit (done). Create the `develop`
-   branch from `main` before the first agent starts. Keep `gh` authenticated,
-   because agents push branches, open pull requests and read CI results.
+2. Repository, GitHub remote, `main` and `develop` (done). Keep `gh`
+   authenticated, because agents push branches, open and merge pull requests
+   into `develop`, and read CI results.
 3. If step 03 finds that ALSA needs routing to PulseAudio, create `~/.asoundrc`
    with `pcm.!default pulse` and `ctl.!default pulse`.
 4. Test recordings in `assets/` (done; git-ignored). A multitrack with real
    stems would be a useful addition for `--stems`.
-5. Review and merge each pull request into `develop`; merge the release pull
-   request from `develop` into `main` (section 13).
-6. Listening and visual checks at each milestone; agents cannot do these.
+5. Merge the pull requests of steps 01 and 23 into `develop` (the gate does
+   not exist yet for those two). After that, agents merge into `develop`
+   themselves.
+6. At each milestone: review the `Release vX.Y.Z` pull request into `main`,
+   do the listening and visual checks it lists, and merge it. This is the
+   only regular review the human does.
+7. Decide when an agent stops and asks (section 13, "When an agent must stop").
 
 ## 12. Testing layers
 
-Every step is checked at each layer that applies to it. The step file says
-which: its "Acceptance" list covers layers 1–2, and its "End-to-end" section
-covers layers 3–4. Layer 5 applies to every step.
+Agents merge into `develop` without a human, so the checks have to carry the
+weight. No set of tests proves there are no bugs. The aim is that a wrong
+change must get past several independent kinds of check, and that whatever
+only a person can judge is collected for the milestone review.
 
-| # | Layer | What it proves | Tool | Runs in CI |
+Every step is checked at each layer that applies to it. The step file's
+"Acceptance" list covers layers 1–2 and its "End-to-end" section covers layers
+3–4. The table further down lists the extra tests each step owes at layers 1,
+3 and 6. Layers 5, 7 and 8 apply to every pull request.
+
+| # | Layer | What it proves | Tool | Where it runs |
 |---|---|---|---|---|
-| 1 | Known-answer tests | the maths is right | `cargo test` with `mg-core::testsignal` | yes |
-| 2 | In-process UI and audio tests | views and mixer behave, without a terminal or device | ratatui `TestBackend` snapshots; silent audio backend | yes |
-| 3 | Harness tests | the real binary works in a real pseudo-terminal: keys in, screen out, bounced audio out | `mg-e2e` (step 22), one file per step: `crates/musicgraph/tests/e2e_NN_<slug>.rs` | yes |
-| 4 | Agent's own run | the agent has actually looked at the running program, including with a real recording | tmux, as described in `CLAUDE.md` | no |
-| 5 | Continuous integration | the branch builds, lints and passes on a clean machine, and follows the branch rules | GitHub Actions, `.github/workflows/ci.yml` | — |
+| 1 | Known-answer and property tests | the maths is right, for chosen inputs and for random ones | `cargo test` with `mg-core::testsignal`; `proptest` | CI |
+| 2 | In-process UI and audio tests | views and mixer behave, without a terminal or device | ratatui `TestBackend` snapshots; silent audio backend | CI |
+| 3 | Harness tests | the real binary works in a real pseudo-terminal: keys in, screen out, bounced audio out; it survives random input | `mg-e2e` (step 22), one file per step: `crates/musicgraph/tests/e2e_NN_<slug>.rs` | CI |
+| 4 | Agent's own run | the agent has actually looked at the running program, including with a real recording | tmux, as described in `CLAUDE.md` | agent's machine |
+| 5 | Continuous integration | a clean machine builds, lints and passes; branch rules hold; snapshots are committed | GitHub Actions `checks`, `branch-policy`, `snapshots`, `package` | CI |
+| 6 | Real-recording invariants | on real music the output is sane: finite, in range, deterministic, self-consistent | `#[ignore]` tests named `real_*`, run by `scripts/test-real.sh` | agent's machine |
+| 7 | Test-quality checks | the tests would notice if the code were wrong | coverage threshold; mutation testing on changed lines | CI `coverage`, `mutants` |
+| 8 | Independent review | a second agent that did not write the code could not break it | fresh reviewer agent, protocol in `CLAUDE.md` | before merge |
+| 9 | Milestone verification | everything together, slow suites included, before a release is proposed | `scripts/verify-milestone.sh` | agent's machine |
+| 10 | Human review | it sounds right and looks right on the real device and terminal | the release pull request's checklist | at each milestone |
 
 Rules for layer 3:
 
@@ -316,13 +334,14 @@ Rules for layer 3:
 
 Rules for layer 5:
 
-- `ci.yml` is created by step 01 and should not need editing by other steps.
-  It runs on every pull request into `develop` or `main` and on every push to
-  those two branches: system packages, format, lint, `cargo test --workspace`,
-  and a release build that is packaged the same way a release is.
-- It also enforces the branch rules of section 13: a pull request into
-  `develop` must come from `feature/*` or `bugfix/*`; a pull request into
-  `main` must come from `develop` and must raise the version.
+- `ci.yml` is created by step 01 and completed by step 23; other steps should
+  not need to edit it. It runs on every pull request into `develop` or `main`
+  and on every push to those two branches.
+- It enforces the branch rules of section 13: a pull request into `develop`
+  must come from `feature/*` or `bugfix/*`; a pull request into `main` must
+  come from `develop` and must raise the version.
+- A single job named `gate` passes only when every other job passed. Branch
+  protection requires `gate` on `develop` and `main`.
 - Tests that need the model, the network, a sound device or a real recording
   are `#[ignore]`. Step 06 adds a separate workflow for the model tests.
 - CI has no sound device and no GPU.
@@ -331,6 +350,59 @@ Layer 4 is not a formality. If the screen looks wrong in tmux, the step is not
 done, even when every test passes; add a layer 2 or 3 test that would have
 caught it.
 
+Rules for layer 6 (real recordings):
+
+- These tests cannot know the right answer, so they assert what must be true
+  of any music: no NaN or infinity; values inside their configured range;
+  times sorted and inside the file; the same input twice gives identical
+  output; processing a range in one piece or in chunks gives the same result.
+- They read recordings through `mg_core::testing::real_recordings()` and are
+  skipped in CI, where there are none. `scripts/test-real.sh` fails if it
+  finds no recordings, so it cannot pass by testing nothing.
+- An agent must run `scripts/test-real.sh` before merging any step that has a
+  layer 6 entry in the table below.
+
+Rules for layer 7 (test quality):
+
+- Coverage below the threshold fails the pull request. Do not add tests that
+  execute code without asserting anything to raise the number; the reviewer
+  looks for exactly that.
+- A surviving mutant means a line could be wrong without any test noticing.
+  Kill it with a test. Excluding it needs a written reason in the exclusions
+  file.
+
+Rules for every layer:
+
+- Every bug found, by anyone, first becomes a failing test at the lowest
+  layer that can show it, and only then is fixed.
+- Never weaken a threshold, delete an assertion, or mark a test `#[ignore]`
+  to get a pull request through. If a threshold is wrong, that is a question
+  for the human.
+- No test may depend on timing beyond a generous timeout, on the network, or
+  on the order tests run in.
+
+Extra tests each step owes, beyond its own acceptance list:
+
+| Step | Property tests (layer 1) | Harness (layer 3) | Real recordings (layer 6) |
+|---|---|---|---|
+| 02 decode | arbitrary bytes never panic the decoder; resampled length matches the rate ratio | — | each recording decodes; duration plausible; not silent; no NaN; two decodes identical |
+| 03 playback | any sequence of play, pause, seek, mute, solo keeps the position inside the file and the output finite; mixing is linear; the audio callback does not allocate (assert it) | — | — |
+| 04 DSP basics | inverse STFT undoes STFT for random signals; energy is preserved (Parseval); envelope queries equal brute force | — | envelope of each recording is finite and non-flat |
+| 05 musical DSP | chroma frames are normalised; onset envelope is non-negative | — | no NaN; onset envelope has peaks |
+| 06 separation | — | — | stems are finite and aligned; their sum is close to the mix (report the level of the difference); two runs identical |
+| 07 widgets | any `Rect`, including empty, and any data, including NaN, never panics; text never exceeds its width | — | — |
+| 08 app shell | random key sequences never panic `App::update` | random keys for 20 s: no crash, no panic text, `q` still exits 0; runs at 100×30 and 200×60 | — |
+| 09 pipeline | arbitrary bytes as manifest or analysis file never panic the loader | — | full pipeline on a 20 s range twice gives byte-identical analysis files |
+| 10 pitch | output length matches the hop; f0 is zero or inside the configured range; confidence in 0..1 | — | same as left on real stems; chunked equals unchunked |
+| 11 beats | beats strictly increasing and inside the file | — | tempo between 60 and 200; two overlapping ranges agree within 2 % or a factor of two |
+| 12 drums | events sorted and inside the file; strength and confidence in 0..1 | — | event rate between 0.5 and 25 per second on the drums stem |
+| 13 chords | segments contiguous, non-overlapping, covering the range | — | same as left on real stems |
+| 14 lanes UI | random key sequences never panic with 0 to 6 lanes | random keys for 20 s with stems loaded; both terminal sizes | open each recording through the full pipeline without error |
+| 15 equation | residual never increases with K; output length equals input; no NaN for any input including silence | — | residual at K = 64 is better than at K = 1 on every stem |
+| 16, 17, 18 views | render never panics for any cursor, window or missing analysis | random keys for 20 s in that zoom level; both terminal sizes | view renders at ten random positions of each recording |
+| 19 polish | arbitrary config file contents never panic | random keys with help and progress screens involved | — |
+| 22 harness | — | its own fixture tests | — |
+
 ## 13. Branches, environments and releases
 
 ### Environments
@@ -338,7 +410,7 @@ caught it.
 | Branch | Environment | Contents | How changes arrive |
 |---|---|---|---|
 | `main` | production | tested, verified increments only; every commit on it is a release | pull request from `develop`, merged by the human with a merge commit |
-| `develop` | staging | finished steps and fixes, integrated and checked together | pull requests from `feature/*` and `bugfix/*`, merged by the human |
+| `develop` | staging | finished steps and fixes, integrated and checked together | pull requests from `feature/*` and `bugfix/*`, merged by agents once the merge gate passes |
 | `feature/NN-slug` | work in progress | one plan step | branched from `develop` by an agent |
 | `bugfix/slug` | work in progress | one fix with a regression test | branched from `develop` by an agent |
 
@@ -349,7 +421,8 @@ bugfix/slug ─────┘
 ```
 
 - A step is "done" for dependency purposes when it is merged into `develop`.
-- Agents open pull requests and never merge them.
+- Agents merge their own pull requests into `develop` once the merge gate
+  below passes. Nobody but the human merges into `main`.
 - Version bumps for a release use a branch named `feature/release-vX.Y.Z`.
 - Every push to `develop` produces a staging build: the packaged binary is
   attached to that CI run as an artifact named `musicgraph-staging`.
@@ -359,9 +432,45 @@ bugfix/slug ─────┘
 - Into `develop`: title `Step NN: <title>` with label `enhancement`, or
   `Fix: <what was wrong>` with label `bug`. Titles become the release notes.
 - Into `main`: title `Release vX.Y.Z`, from `develop` only.
-- Recommended merge methods: squash for pull requests into `develop`; a merge
-  commit for the release pull request into `main`. Squashing a release would
-  make `main` and `develop` diverge.
+- Merge methods: squash for pull requests into `develop`; a merge commit for
+  the release pull request into `main`. Squashing a release would make `main`
+  and `develop` diverge.
+
+### The merge gate into `develop`
+
+An agent merges its own pull request, with `scripts/merge-pr.sh`, only when
+all of these hold. The script checks the ones a script can check.
+
+1. Every acceptance item passes, and the step's "End-to-end" section and its
+   row in the section 12 table are done.
+2. The `gate` check is green on the latest commit.
+3. The branch contains the current tip of `develop` (merge `develop` into the
+   branch; never rebase or force-push). If that brought in changes, the checks
+   ran again and are green.
+4. An independent review passed after the latest commit: a fresh agent that
+   did not write the code, following the protocol in `CLAUDE.md`, posted
+   `Independent review: pass` on the pull request.
+5. Nothing in "When an agent must stop" applies.
+
+After merging, the agent waits for the CI run on `develop`. If it is red, that
+agent fixes it at once through a `bugfix/*` branch and the same gate; `develop`
+must not stay red, and nothing else should be merged on top of a red `develop`.
+
+### When an agent must stop and ask the human
+
+- An acceptance item or a threshold cannot be met.
+- A shared contract (section 4) needs a change that is not purely additive.
+- The reviewer and the author cannot agree.
+- A system package, credential or repository setting is needed.
+- Steps 01 and 23, whose pull requests the human merges.
+- Anything that would touch `main`, a tag or a release.
+
+### Checks that need a person
+
+Step files mark some checks "For the milestone review". They do not block
+merging into `develop`. The agent copies them into its pull request under a
+heading with that name, and the agent preparing a release gathers them all
+into the release pull request's checklist.
 
 ### Releases
 
@@ -371,7 +480,7 @@ every crate. It starts at `0.0.0`, which is never released.
 
 | Version | Milestone | Steps that must be on `develop` |
 |---|---|---|
-| v0.1.0 | A: a file plays with a moving cursor | 01–04, 07, 08, 22 |
+| v0.1.0 | A: a file plays with a moving cursor | 01–04, 07, 08, 22, 23 |
 | v0.2.0 | B: stems in lanes with mute and solo | plus 05, 06, 09, 14 |
 | v0.3.0 | C: three zoom levels, "hear the equation" | plus 10–13, 15–18 |
 | v0.4.0 | D: polished prototype with validation report | plus 19, 20 |
@@ -380,14 +489,22 @@ every crate. It starts at `0.0.0`, which is never released.
 
 How a release happens:
 
-1. `develop` is verified: CI green, the milestone's steps done, the human's
-   listening and visual checks passed on the staging build.
-2. A version pull request (`feature/release-vX.Y.Z`) raises the workspace
-   version on `develop`.
-3. A pull request from `develop` into `main`, titled `Release vX.Y.Z`, lists
-   what is included and the evidence. CI checks that it comes from `develop`,
-   that the version is higher than on `main`, and that the tag does not exist.
-4. The human merges it. The release workflow then runs on `main`: full checks,
+1. The agent that merges the last step of a milestone notices, from
+   `plans/status.sh`, that the milestone is complete and that no release pull
+   request is open for it. That agent prepares the release.
+2. It runs `scripts/verify-milestone.sh` on `develop`. Any failure becomes a
+   `bugfix/*` branch first; the release waits.
+3. A version pull request (`feature/release-vX.Y.Z`) raises the workspace
+   version on `develop`, through the normal merge gate.
+4. A pull request from `develop` into `main`, titled `Release vX.Y.Z`, lists
+   what is included, the verification table, and the checklist of things only
+   a person can judge. CI checks that it comes from `develop`, that the
+   version is higher than on `main`, and that the tag does not exist. The
+   agent then tells the human it is ready. This is the notification.
+5. The human does the checklist on the staging build. Problems go back as
+   `Fix: …` requests; the fixes land on `develop` and the open release pull
+   request picks them up.
+6. The human merges it. The release workflow then runs on `main`: full checks,
    release build, packaging, tag `vX.Y.Z`, and a GitHub Release with notes
    generated from the merged pull request titles, grouped into "New" and
    "Fixes".

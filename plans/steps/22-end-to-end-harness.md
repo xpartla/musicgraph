@@ -1,7 +1,7 @@
 # Step 22 — End-to-end harness
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 02, 03, 04, 06, 07
+Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 04, 06, 07
 Owns: `crates/mg-e2e/`
 
 ## Goal

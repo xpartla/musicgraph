@@ -1,7 +1,7 @@
 # Step 07 — TUI widgets
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 02, 03, 04, 06, 22
+Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 04, 06, 22
 Owns: `crates/mg-tui/`
 
 ## Goal

@@ -1,7 +1,7 @@
 # Step 04 — DSP basics
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 02, 03, 06, 07, 22
+Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 06, 07, 22
 Owns: `crates/mg-dsp/src/{stft,peaks,envelope,filters}.rs`
 
 ## Goal

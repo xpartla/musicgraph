@@ -40,7 +40,7 @@ over its envelope. This is an integration step; give it one owner.
 - A panic inside render leaves the terminal usable (test the hook function).
 - `musicgraph --no-audio <file>` runs without an audio device.
 - Render time for one frame on 200×50 is under 5 ms in release.
-- Manual check by the human: audio and cursor are in sync on a real file.
+- For the milestone review (does not block merging): audio and cursor are in sync on a real file.
 
 ## End-to-end
 

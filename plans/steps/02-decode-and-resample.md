@@ -1,7 +1,7 @@
 # Step 02 — Decode and resample
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 03, 04, 06, 07, 22
+Wave: 1 · Depends on: 01, 23 · Parallel with: 03, 04, 06, 07, 22
 Owns: `crates/mg-io/`
 
 ## Goal

@@ -84,6 +84,31 @@ else
   echo "Nothing is ready to start; see the notes above."
 fi
 
+# Progress per milestone (cumulative step lists, see PLAN.md section 13).
+echo
+echo "Milestones:"
+milestone() {
+  local name="$1"; shift
+  local total=0 ok=0 missing=""
+  for n in "$@"; do
+    total=$((total + 1))
+    if [[ ${status[$n]:-} == done* ]]; then ok=$((ok + 1)); else missing+=" $n"; fi
+  done
+  if ((ok == total)); then
+    printf '  %-28s %2d/%-2d  COMPLETE\n' "$name" "$ok" "$total"
+  else
+    printf '  %-28s %2d/%-2d  missing:%s\n' "$name" "$ok" "$total" "$missing"
+  fi
+}
+A=(01 23 02 03 04 07 22 08)
+B=("${A[@]}" 05 06 09 14)
+C=("${B[@]}" 10 11 12 13 15 16 17 18)
+D=("${C[@]}" 19 20)
+milestone "A  v0.1.0  plays a file" "${A[@]}"
+milestone "B  v0.2.0  stems" "${B[@]}"
+milestone "C  v0.3.0  zoom + equation" "${C[@]}"
+milestone "D  v0.4.0  polished" "${D[@]}"
+
 $in_git || { echo; echo "Not a git repository."; exit 0; }
 
 has_ref() { git -C "$root" rev-parse --verify --quiet "$1" >/dev/null; }
