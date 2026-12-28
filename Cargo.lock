@@ -1479,6 +1479,7 @@ dependencies = [
  "mg-core",
  "proptest",
  "realfft",
+ "symphonia",
 ]
 
 [[package]]
