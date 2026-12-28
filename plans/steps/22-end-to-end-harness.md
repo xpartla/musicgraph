@@ -52,7 +52,7 @@ Against the fixture program:
 - Two sessions in parallel tests do not interfere.
 - `tone_level_db` on a 440 Hz sine is within 0.5 dB of its true level and at
   least 40 dB lower at 880 Hz.
-- All of the above pass in CI on the pushed branch (no tmux needed there).
+- All of the above pass in CI on your pull request (no tmux needed there).
 
 ## End-to-end
 

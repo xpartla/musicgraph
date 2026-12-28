@@ -183,10 +183,11 @@ CLI: `musicgraph <file> [--from 7:42] [--to 7:52] [--stems <dir>] [--no-audio]
 
 ## 7. Rules for implementation agents
 
-1. Work on one step, on a branch named `step/NN-slug` (in its own git worktree
-   when other agents are active). Push that branch to the remote so CI runs.
-   Never commit to, merge into or push `main`, and never force-push; the human
-   merges.
+1. Work on one step, on a branch named `feature/NN-slug` created from
+   `develop` (in its own git worktree when other agents are active). Push that
+   branch and open a pull request into `develop`. Never commit to, merge into
+   or push `develop` or `main`, and never force-push; the human merges. The
+   full branch model is in section 13.
 2. Edit only the paths listed under "Owns" in your step. If you need something
    outside them, prefer a wrapper in your own code.
 3. Contract changes: if a type or signature in section 4 must change, make the
@@ -199,7 +200,8 @@ CLI: `musicgraph <file> [--from 7:42] [--to 7:52] [--stems <dir>] [--no-audio]
 6. Definition of done: the acceptance list passes; `cargo fmt --all --check`,
    `cargo clippy --workspace --all-targets -- -D warnings` and
    `cargo test --workspace` are clean; the step's "End-to-end" section is
-   done; CI is green on your pushed branch; public items have doc comments.
+   done; a pull request into `develop` is open with every check green; public
+   items have doc comments.
 7. Never commit audio files or model files. `assets/` and model caches are
    git-ignored.
 8. Do not pin crate versions from memory. Add with `cargo add` and read the
@@ -276,14 +278,15 @@ exporting video, terminal image protocols, Windows-native and macOS testing.
 
 1. System packages (done):
    `sudo apt install build-essential pkg-config libasound2-dev libasound2-plugins`
-2. Create the git repository, add the GitHub remote, and make an initial commit
-   on `main` with `CLAUDE.md`, `plans/` and `.gitignore`. Make sure `gh` is
-   authenticated, because agents push their step branches and read CI results.
+2. Repository, GitHub remote and initial commit (done). Create the `develop`
+   branch from `main` before the first agent starts. Keep `gh` authenticated,
+   because agents push branches, open pull requests and read CI results.
 3. If step 03 finds that ALSA needs routing to PulseAudio, create `~/.asoundrc`
    with `pcm.!default pulse` and `ctl.!default pulse`.
 4. Test recordings in `assets/` (done; git-ignored). A multitrack with real
    stems would be a useful addition for `--stems`.
-5. Merge each finished step branch into `main` and push `main`.
+5. Review and merge each pull request into `develop`; merge the release pull
+   request from `develop` into `main` (section 13).
 6. Listening and visual checks at each milestone; agents cannot do these.
 
 ## 12. Testing layers
@@ -298,7 +301,7 @@ covers layers 3–4. Layer 5 applies to every step.
 | 2 | In-process UI and audio tests | views and mixer behave, without a terminal or device | ratatui `TestBackend` snapshots; silent audio backend | yes |
 | 3 | Harness tests | the real binary works in a real pseudo-terminal: keys in, screen out, bounced audio out | `mg-e2e` (step 22), one file per step: `crates/musicgraph/tests/e2e_NN_<slug>.rs` | yes |
 | 4 | Agent's own run | the agent has actually looked at the running program, including with a real recording | tmux, as described in `CLAUDE.md` | no |
-| 5 | Continuous integration | the branch builds, lints and passes on a clean machine | GitHub Actions, `.github/workflows/ci.yml` | — |
+| 5 | Continuous integration | the branch builds, lints and passes on a clean machine, and follows the branch rules | GitHub Actions, `.github/workflows/ci.yml` | — |
 
 Rules for layer 3:
 
@@ -313,19 +316,92 @@ Rules for layer 3:
 
 Rules for layer 5:
 
-- `ci.yml` is created by step 01 and should not need editing by other steps:
-  it installs the system packages and runs format, lint and
-  `cargo test --workspace` on every push to any branch.
+- `ci.yml` is created by step 01 and should not need editing by other steps.
+  It runs on every pull request into `develop` or `main` and on every push to
+  those two branches: system packages, format, lint, `cargo test --workspace`,
+  and a release build that is packaged the same way a release is.
+- It also enforces the branch rules of section 13: a pull request into
+  `develop` must come from `feature/*` or `bugfix/*`; a pull request into
+  `main` must come from `develop` and must raise the version.
 - Tests that need the model, the network, a sound device or a real recording
-  are `#[ignore]`. Step 06 adds a separate, manually triggered workflow for
-  the model tests.
+  are `#[ignore]`. Step 06 adds a separate workflow for the model tests.
 - CI has no sound device and no GPU.
 
 Layer 4 is not a formality. If the screen looks wrong in tmux, the step is not
 done, even when every test passes; add a layer 2 or 3 test that would have
 caught it.
 
-## 13. References
+## 13. Branches, environments and releases
+
+### Environments
+
+| Branch | Environment | Contents | How changes arrive |
+|---|---|---|---|
+| `main` | production | tested, verified increments only; every commit on it is a release | pull request from `develop`, merged by the human with a merge commit |
+| `develop` | staging | finished steps and fixes, integrated and checked together | pull requests from `feature/*` and `bugfix/*`, merged by the human |
+| `feature/NN-slug` | work in progress | one plan step | branched from `develop` by an agent |
+| `bugfix/slug` | work in progress | one fix with a regression test | branched from `develop` by an agent |
+
+```text
+feature/NN-slug ─┐
+                 ├─ pull request ─► develop ─ "Release vX.Y.Z" pull request ─► main ─► tag vX.Y.Z + GitHub Release
+bugfix/slug ─────┘
+```
+
+- A step is "done" for dependency purposes when it is merged into `develop`.
+- Agents open pull requests and never merge them.
+- Version bumps for a release use a branch named `feature/release-vX.Y.Z`.
+- Every push to `develop` produces a staging build: the packaged binary is
+  attached to that CI run as an artifact named `musicgraph-staging`.
+
+### Pull requests
+
+- Into `develop`: title `Step NN: <title>` with label `enhancement`, or
+  `Fix: <what was wrong>` with label `bug`. Titles become the release notes.
+- Into `main`: title `Release vX.Y.Z`, from `develop` only.
+- Recommended merge methods: squash for pull requests into `develop`; a merge
+  commit for the release pull request into `main`. Squashing a release would
+  make `main` and `develop` diverge.
+
+### Releases
+
+Versioning is semantic, and stays below 1.0 for the prototype. The version is
+set once, in `[workspace.package]` in the root `Cargo.toml`, and inherited by
+every crate. It starts at `0.0.0`, which is never released.
+
+| Version | Milestone | Steps that must be on `develop` |
+|---|---|---|
+| v0.1.0 | A: a file plays with a moving cursor | 01–04, 07, 08, 22 |
+| v0.2.0 | B: stems in lanes with mute and solo | plus 05, 06, 09, 14 |
+| v0.3.0 | C: three zoom levels, "hear the equation" | plus 10–13, 15–18 |
+| v0.4.0 | D: polished prototype with validation report | plus 19, 20 |
+| v0.5.0 | stretch: guitar pan split | plus 21 |
+| v0.x.Z | fixes only | any `bugfix/*` merged since the last release |
+
+How a release happens:
+
+1. `develop` is verified: CI green, the milestone's steps done, the human's
+   listening and visual checks passed on the staging build.
+2. A version pull request (`feature/release-vX.Y.Z`) raises the workspace
+   version on `develop`.
+3. A pull request from `develop` into `main`, titled `Release vX.Y.Z`, lists
+   what is included and the evidence. CI checks that it comes from `develop`,
+   that the version is higher than on `main`, and that the tag does not exist.
+4. The human merges it. The release workflow then runs on `main`: full checks,
+   release build, packaging, tag `vX.Y.Z`, and a GitHub Release with notes
+   generated from the merged pull request titles, grouped into "New" and
+   "Fixes".
+
+Release contents: `musicgraph-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` holding
+the binary, the README, the licence file if one exists, and any runtime
+library the binary needs to load (step 06 decides whether ONNX Runtime is
+linked in or shipped alongside), plus a SHA-256 file. The separation model is
+never bundled; the program downloads it on first use.
+
+Nobody creates tags or releases by hand. If a release is broken, fix it with a
+`bugfix/*` branch and release the next patch version.
+
+## 14. References
 
 - 6-stem ONNX export: https://huggingface.co/StemSplitio/htdemucs-6s-onnx
 - Demucs on ONNX Runtime, includes a Rust implementation: https://github.com/HRSadeghi/demucs-onnx

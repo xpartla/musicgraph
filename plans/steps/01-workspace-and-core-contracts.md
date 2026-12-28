@@ -2,7 +2,7 @@
 
 Status: todo
 Wave: 0 · Depends on: none · Parallel with: nothing (everything waits on this)
-Owns: repository root, `.github/workflows/ci.yml`, every crate's `Cargo.toml` and `lib.rs`, all of `crates/mg-core/`
+Owns: repository root, `.github/` (`workflows/ci.yml`, `workflows/release.yml`, `release.yml`), `scripts/`, every crate's `Cargo.toml` and `lib.rs`, all of `crates/mg-core/`
 
 ## Goal
 
@@ -11,11 +11,12 @@ later step can work in its own files without touching anyone else's.
 
 ## Tasks
 
-1. The repository already exists, with a GitHub remote and an initial commit on
-   `main` holding `CLAUDE.md`, `plans/` and `.gitignore`. Do not run `git init`
-   and do not rewrite those files; extend `.gitignore` only if something is
-   missing. Work on the branch `step/01-workspace-and-core-contracts` like
-   every other step.
+1. The repository already exists, with a GitHub remote and the branches `main`
+   and `develop`, holding `CLAUDE.md`, `plans/` and `.gitignore`. Do not run
+   `git init` and do not rewrite those files; extend `.gitignore` only if
+   something is missing. Work on the branch
+   `feature/01-workspace-and-core-contracts`, created from `develop`, and open
+   a pull request into `develop` like every other step.
 2. Cargo workspace with every crate from PLAN.md section 3 except `mg-testkit`
    (step 20 creates that one). Shared lint and
    edition settings in the workspace manifest.
@@ -43,24 +44,59 @@ later step can work in its own files without touching anyone else's.
 7. Short root `README.md`: what the project is, how to build, pointer to `plans/`.
 8. Continuous integration: `.github/workflows/ci.yml`, written so later steps
    do not need to edit it.
-   - Triggers: every push to any branch, plus manual dispatch.
+   - Triggers: pull requests into `develop` or `main`; pushes to `develop` and
+     `main`; manual dispatch.
    - Runner: Ubuntu 22.04, to match the development machine.
-   - Steps: check out; install `libasound2-dev` and `pkg-config`; stable Rust
-     with rustfmt and clippy; a cargo build cache; then
+   - Job `checks`: check out; install `libasound2-dev` and `pkg-config`;
+     stable Rust with rustfmt and clippy; a cargo build cache; then
      `cargo fmt --all --check`,
      `cargo clippy --workspace --all-targets -- -D warnings`,
      `cargo test --workspace`.
+   - Job `package`: release build, then `scripts/package-release.sh`, so
+     packaging is exercised on every pull request. On pushes to `develop`,
+     upload the result as a workflow artifact named `musicgraph-staging`.
+   - Job `branch-policy` (pull requests only): into `develop` the source
+     branch must match `feature/*` or `bugfix/*`; into `main` it must be
+     `develop`. Fail with a message that states the rule.
+   - Job `release-check` (pull requests into `main` only): the workspace
+     version is higher than the version on `main`, is not `0.0.0`, and no tag
+     `v<version>` exists.
    - Cancel superseded runs on the same branch; time limit 30 minutes.
    - Look up the current versions of the actions you use; do not write them
      from memory.
    - Ignored tests are not run here (model, network, sound device, real
      recordings).
+9. Releases, following PLAN.md section 13.
+   - Workspace version in `[workspace.package]`, inherited by every crate,
+     starting at `0.0.0`.
+   - `scripts/package-release.sh`: builds the archive
+     `musicgraph-v<version>-x86_64-unknown-linux-gnu.tar.gz` (binary, README,
+     licence file if present) and a SHA-256 file. It reads the version from
+     the workspace manifest. Until the binary does something useful (step 08)
+     it still packages whatever `musicgraph` builds to.
+   - `.github/workflows/release.yml`: runs on pushes to `main`. If the tag
+     `v<version>` already exists or the version is `0.0.0`, it does nothing.
+     Otherwise: full checks, release build, package script, create the tag,
+     create the GitHub Release with generated notes, attach the archive and
+     checksum. It needs permission to write repository contents and nothing
+     more.
+   - `.github/release.yml`: group generated notes into "New" (label
+     `enhancement`), "Fixes" (label `bug`) and "Other".
 
 ## Acceptance
 
 - `cargo build --workspace` and `cargo test --workspace` pass on a clean clone.
-- The CI workflow runs on the pushed branch and is green; record the run link
-  in "Decisions".
+- The CI workflow runs on your pull request into `develop` and every job is
+  green, including `package` and `branch-policy`; record the run link in
+  "Decisions".
+- `scripts/package-release.sh` run locally produces the archive and a
+  checksum that verifies.
+- The branch-policy and release-check logic lives in a script that can be run
+  locally, with tests for: `feature/x` into `develop` passes, `step/x` into
+  `develop` fails, `develop` into `main` passes, `feature/x` into `main`
+  fails, an unchanged version into `main` fails.
+- The release workflow cannot run before a merge to `main`. State that
+  plainly in "Decisions"; do not claim it was tested end to end.
 - `plans/status.sh` still runs and reports correctly.
 - `cargo clippy --workspace -- -D warnings` is clean.
 - Round-trip `serde_json` test for every analysis type.
