@@ -96,10 +96,15 @@ impl Biquad {
 /// other harmonics are filtered out first, and the filter's delay is taken
 /// off, so for a pure tone this is the zero crossing of the tone itself.
 ///
-/// Reads six periods before `around_frame` and one and a half after. A
-/// crossing in the first half period of the signal is not found; the next one is
-/// returned instead. Without a crossing (silence, or a period that is not at
-/// least two frames) this is `around_frame`, limited to the last sample.
+/// Reads six periods before `around_frame` and one and a half after. Crossings in
+/// the first half period of the signal and in about the last half period are not
+/// found, because of the delay; the next or the previous one is returned instead.
+/// Without a crossing (silence, or a period that is not at least two frames) this
+/// is `around_frame`, limited to the last sample.
+///
+/// Almost exactly halfway between two crossings, rounding decides which one is
+/// nearer. To follow a wave without jumping, ask for one period after the previous
+/// result.
 pub fn find_trigger(samples: &[f32], around_frame: usize, period_frames: f32) -> usize {
     let fallback = around_frame.min(samples.len().saturating_sub(1));
     if !(2.0..f32::MAX).contains(&period_frames) {

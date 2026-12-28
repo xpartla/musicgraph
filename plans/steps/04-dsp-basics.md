@@ -65,13 +65,21 @@ The signal-processing primitives every view and analysis builds on.
 - **Phase** is that of a cosine: `A·cos(2πft + φ)`, `t = 0` at the window start.
 - **Envelope columns are widened to whole 256-sample blocks**, because the pyramid
   does not keep the samples. "Equals brute force" is tested over those columns;
-  when the edges fall on blocks the result is exact. Columns outside the signal
+  when the edges fall on blocks the result is exact. An edge within 1e-6 blocks
+  of a block edge counts as lying on it. The test first used a wider tolerance than
+  the code and failed now and then; both now use the same constant, and the input
+  that showed it is a fixed case. Columns outside the signal
   are `(0.0, 0.0)`, so the number of columns is always the one asked for.
 - **`rms_db` of silence is minus infinity**, not a floor value.
 - **`find_trigger`** takes the period as `f32` frames (sample rate ÷ f0). It takes
   off the filter's delay, so the result is where the fundamental itself crosses
-  zero. A crossing in the first half period of the
-  signal is not found; the next one is returned instead.
+  zero. Crossings in the first half period and in about
+  the last half period of the signal are not found; the next or the previous one
+  is returned instead.
+- **Step 18: follow the wave from the previous trigger.** Almost exactly halfway
+  between two crossings, rounding decides which is nearer, so calls at fixed steps
+  of one period can jump by a period now and then. Asking for one period after the
+  previous result does not.
 - **Allocation.** `Stft::forward`, `spectral_peaks_into`, `query_into`, the filters
   and `find_trigger` do not allocate once their buffers have grown.
 - **Outside "Owns":** `mg-dsp` has `symphonia` as a dev-dependency. The recordings

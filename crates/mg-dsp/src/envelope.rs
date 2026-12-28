@@ -128,16 +128,18 @@ mod tests {
 
     use super::*;
 
-    /// Reads the samples of every block that overlaps the column.
+    /// Reads the samples of every block that overlaps the column by more than the
+    /// tolerance that `query` allows for rounding.
     fn brute_force(x: &[f32], sr: u32, t0: f64, t1: f64, columns: usize) -> Vec<Range> {
         let edge = |c: usize| (t0 + (t1 - t0) * c as f64 / columns as f64) * f64::from(sr);
+        let tolerance = EDGE_TOLERANCE * BASE_BLOCK as f64;
         (0..columns)
             .map(|c| {
                 let (from, to) = (edge(c), edge(c + 1));
                 let mut found: Option<Range> = None;
                 for (i, &s) in x.iter().enumerate() {
                     let block = (i / 256 * 256) as f64;
-                    if block < to - 1e-3 && block + 256.0 > from + 1e-3 {
+                    if block < to - tolerance && block + 256.0 > from + tolerance {
                         let (lo, hi) = found.unwrap_or((s, s));
                         found = Some((lo.min(s), hi.max(s)));
                     }
@@ -240,6 +242,20 @@ mod tests {
         assert!((rms_db(&sine(441.0, 1.0, 1.0)) + 3.0103).abs() < 1e-3);
         assert_eq!(rms_db(&[0.0; 10]), f32::NEG_INFINITY);
         assert_eq!(rms_db(&[]), f32::NEG_INFINITY);
+    }
+
+    /// Column 5 starts 0.0005 samples before a block edge: too far to be rounding,
+    /// so the column includes the block that ends there.
+    #[test]
+    fn a_column_starting_just_before_a_block_edge_includes_that_block() {
+        let mut x = white_noise(1_412_538_821_697_841_092, 1.0, 1.4);
+        x.truncate(22_529);
+        let (t0, t1) = (0.4762557023227553, 0.4762557023227553 + 0.29887324894104156);
+        let columns = EnvelopePyramid::new(&x, 44_100).query(t0, t1, 37);
+        // That block is the last one and holds a single sample.
+        assert_eq!(columns[5], (x[22_528], x[22_528]));
+        assert_eq!(columns[6], (0.0, 0.0));
+        assert_eq!(columns, brute_force(&x, 44_100, t0, t1, 37));
     }
 
     proptest! {
