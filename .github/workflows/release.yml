@@ -1,0 +1,61 @@
+name: Release
+
+# Every merge into main is a release: check, build, tag and publish. Does
+# nothing when the version is 0.0.0 or has been released already.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with tags
+      - name: Is there something to release?
+        id: version
+        run: |
+          version=0.0.0
+          if [[ -f Cargo.toml ]]; then version="$(scripts/workspace-version.sh)"; fi
+          if [[ $version == 0.0.0 ]] || git rev-parse --verify --quiet "refs/tags/v$version"; then
+            echo "Nothing to release: version $version." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "tag=v$version" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Install system packages
+        if: steps.version.outputs.tag
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.version.outputs.tag
+        with:
+          components: rustfmt, clippy
+      - name: Full checks
+        if: steps.version.outputs.tag
+        run: make check
+      - name: Build and package
+        if: steps.version.outputs.tag
+        run: scripts/package-release.sh
+      - name: Tag and publish
+        if: steps.version.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" target/dist/*.tar.gz target/dist/*.sha256 \
+            --target "$GITHUB_SHA" --title "$TAG" --generate-notes

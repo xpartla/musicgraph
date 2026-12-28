@@ -13,4 +13,4 @@ test:
 	cargo test --workspace
 
 scripts:
-	scripts/check-branch-policy-test.sh
+	@set -e; for test in scripts/*-test.sh; do echo "== $$test"; "$$test"; done

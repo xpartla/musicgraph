@@ -1,6 +1,6 @@
 # Step 23 — Quality gates and release automation
 
-Status: todo
+Status: done
 Wave: 0 · Depends on: 01 · Parallel with: nothing (every later step is merged through this gate)
 Owns: `.github/` (all workflows and `release.yml`), `scripts/`, `deny.toml` or similar tool configuration at the repository root
 
@@ -167,4 +167,82 @@ fail for the right reason, not just to pass.
 
 ## Decisions
 
-(fill in)
+**Results**
+
+- Green run with every job: https://github.com/xpartla/musicgraph/actions/runs/52278057351. Coverage: `mg-core` 100 % of 217
+  shipped lines; every other crate is a stub and skipped. The mutation report
+  is empty because this step changes no library code.
+- Each gate seen failing, on pull requests closed without merging:
+
+  | Pull request | Failed for this reason | Run |
+  |---|---|---|
+  | #3 wrong octave constant in `mg-core`, its test deleted | `mutants`: 4 survivors in `midi_to_name` (`coverage` still passed) | https://github.com/xpartla/musicgraph/actions/runs/52278060563 |
+  | #4 output changed, snapshot not | `snapshots` (and `checks`, `coverage`, which run the same test) | https://github.com/xpartla/musicgraph/actions/runs/52278058592 |
+  | #5 branch `step/x`, with a human co-author | `branch-policy`; `no-attribution` passed | https://github.com/xpartla/musicgraph/actions/runs/52278057234 |
+  | #6 tool named as co-author | `no-attribution` | https://github.com/xpartla/musicgraph/actions/runs/52278058744 |
+
+- `test-real.sh` passes with the assets folder and fails with an empty one. The
+  archive's checksum verifies, locally and in CI.
+- **The release workflow has never run.** It cannot before a merge into `main`.
+  Its version check and packaging script are tested; tagging and publishing are
+  not. `verify-milestone.sh` has only been run as far as its refusals, because
+  it needs the tip of `develop`; the scripts it calls were run one by one.
+
+**For later steps**
+
+- **Stub marker.** Coverage and mutation testing skip a source file while it
+  contains the words "Not implemented yet". Remove them when you implement the
+  file. A file with both the words and tests fails CI.
+- **Coverage counts shipped code only.** Test modules inside `src/` are left out;
+  they are always covered and would hide untested code.
+- **Names of ignored tests.** `real_*` needs recordings, `needs_model_*` the
+  model, `needs_device_*` a sound device. Every ignored test in `mg-separate`
+  counts as a model test. All other ignored tests run nightly, so they must need
+  nothing special.
+- **Mutation exclusions** go in `mutants.toml`, one per line with a reason.
+  Attributes in the code are rejected. A mutant that hangs the tests counts as
+  noticed. Pull requests test only changed lines, so a pull request that only
+  deletes tests is caught by the reviewer or the nightly run, not by `mutants`.
+- The nightly run includes `mg-tui`, which the pull request job leaves out (as
+  the tasks above say), so survivors there first show up at night.
+- Mutation jobs use Ubuntu 24.04: the published `cargo-mutants` does not start on
+  22.04. Everything that ships is still built on 22.04.
+- CI also runs when a pull request's title, body or target is edited.
+
+**Merge script**
+
+- "After the latest commit" is measured from when CI first saw the commit,
+  because commit dates come from the author's machine. Only comments by people
+  with access count, and the latest review decides.
+- **Merge-backs can get stuck.** Task 12 requires every branch to contain its
+  target's tip, but a release branch must never take in `develop`. Once `develop`
+  has moved on, the script therefore refuses the merge-back and the owner has to
+  merge it. Relaxing this is the owner's decision.
+
+**Nightly**
+
+- GitHub runs schedules only from the default branch, which is `main`, so there
+  are no scheduled runs until the first release or until `develop` becomes the
+  default branch. Manual runs work now (https://github.com/xpartla/musicgraph/actions/runs/52278580527), so
+  `verify-milestone.sh` is not affected.
+- The first full run left 28 of 317 mutants in `mg-core` alive, all in
+  `testsignal.rs`; see the note in step 01. The nightly stays red until a
+  `bugfix/` branch deals with them.
+
+**Repository settings: not applied yet.** They come after this pull request is
+merged. `scripts/repository-settings.sh show` prints them, `apply` sets them:
+
+- Rulesets for `develop`, `main` and `release/*`: pull requests only, the `gate`
+  check from GitHub Actions required, no force pushes. `develop` and `main` also
+  forbid deletion and require an up-to-date branch. Merge methods: squash or
+  merge commit into `develop`, merge commit into `main`, squash into `release/*`.
+- Merged branches are deleted automatically. `merge-pr.sh` restores a release
+  branch if that removes it after a merge-back.
+- Administrators can bypass the rules when merging a pull request but not by
+  pushing. A full exemption would let the owner's own account, which agents use,
+  push to `develop`. The owner can still edit or switch off the rules.
+- From the second release on, the release branch lacks the previous release's
+  merge commit, so GitHub will call it out of date. Merge it with the bypass.
+
+**Changes outside "Owns"**: the `scripts` target in `Makefile` runs every script
+test, and `main.rs` in `musicgraph` got the stub marker in a comment.

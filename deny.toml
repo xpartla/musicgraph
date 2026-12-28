@@ -1,0 +1,15 @@
+# Dependency audit, run nightly: cargo deny check advisories sources
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[advisories]
+# Known vulnerabilities always fail, at any depth. "Unmaintained" fails only for
+# crates this project chose itself.
+unmaintained = "workspace"
+yanked = "deny"
+# Exceptions go here, each with a reason: { id = "RUSTSEC-...", reason = "..." }
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

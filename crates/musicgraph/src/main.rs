@@ -10,6 +10,7 @@ mod resynth;
 mod terminal;
 mod views;
 
+/// Not implemented yet: only says so.
 fn main() {
     println!(
         "musicgraph {}: nothing to run yet, see plans/ for progress",
