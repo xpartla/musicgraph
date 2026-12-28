@@ -79,6 +79,18 @@ fn the_callback_neither_allocates_nor_frees() {
             assert!(output.render() > 0.0);
         }
     }
+    // The same buffer again and again, let go of by the caller at the end.
+    let cached = level(0.4);
+    for _ in 0..3 {
+        engine
+            .replace_audio(StemId::Vocals, Arc::clone(&cached))
+            .unwrap();
+        assert!(output.render() > 0.0);
+        engine.restore_audio(StemId::Vocals).unwrap();
+        assert!(output.render() > 0.0);
+    }
+    engine.replace_audio(StemId::Vocals, cached).unwrap();
+    assert!(output.render() > 0.0);
     engine.restore_audio(StemId::Vocals).unwrap();
     assert!(output.render() > 0.0);
     engine.seek(0.2);
