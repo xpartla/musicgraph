@@ -103,6 +103,12 @@ normally silent.
 **Found in review**: a replacement used more than once was never freed, because the
 list held it twice. `a_replacement_used_again_and_again_is_still_freed` covers it.
 
+**Found in review, device errors** (tests in `src/backend/tests.rs`). `take_error()`
+could call a working device dead. Each attempt to open a device now has its own
+error state, and a failed attempt no longer renders. An error that the device can
+recover from counts only if no block follows it within a second, measured from the
+error or from the start of the device, whichever is later.
+
 **Sound on WSL2.** `cpal` 0.18 has a native PulseAudio host. Backends are tried in
 this order: native PulseAudio, ALSA's `pulse` plugin, ALSA default. No
 `~/.asoundrc` is needed.

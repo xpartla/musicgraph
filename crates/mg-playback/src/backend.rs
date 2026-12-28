@@ -1,6 +1,6 @@
 //! Output backends: a real device and a silent one.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,8 @@ pub trait Backend: Send {
 /// smaller is smoother, but at 1024 WSLg's sound server drops out.
 const BLOCK_FRAMES: u32 = 2_048;
 
-/// How long the device may go without asking for audio before an error that it
-/// could have recovered from counts as final.
+/// How long the device may go without asking for audio after an error before that
+/// error counts as final.
 const STALLED: Duration = Duration::from_secs(1);
 
 const ALSA_PULSE_PLUGIN: &str = "pulse";
@@ -56,8 +56,14 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// system.
 pub struct CpalBackend<H: HostTrait = cpal::Host> {
     hosts: fn() -> Vec<H>,
-    stream: Option<<H::Device as DeviceTrait>::Stream>,
-    error: Arc<Mutex<Option<PlaybackError>>>,
+    output: Option<Output<<H::Device as DeviceTrait>::Stream>>,
+}
+
+/// A device that was opened and started. Plays until it is dropped.
+struct Output<S> {
+    _stream: S,
+    health: Arc<Health>,
+    started: Instant,
 }
 
 impl CpalBackend {
@@ -73,8 +79,7 @@ impl<H: HostTrait> CpalBackend<H> {
     fn on(hosts: fn() -> Vec<H>) -> Self {
         Self {
             hosts,
-            stream: None,
-            error: Arc::default(),
+            output: None,
         }
     }
 }
@@ -87,9 +92,9 @@ where
         let mut result = Err(PlaybackError::NoDevice);
         for host in (self.hosts)() {
             for device in outputs(&host) {
-                match open(&device, render(), &self.error) {
-                    Ok(stream) => {
-                        self.stream = Some(stream);
+                match open(&device, render()) {
+                    Ok(output) => {
+                        self.output = Some(output);
                         return Ok(());
                     }
                     Err(e) => result = Err(device_error(e)),
@@ -100,7 +105,8 @@ where
     }
 
     fn take_error(&mut self) -> Option<PlaybackError> {
-        lock(&self.error).take()
+        let output = self.output.as_ref()?;
+        output.health.take_error(output.started, Instant::now())
     }
 }
 
@@ -124,56 +130,113 @@ fn outputs<H: HostTrait>(host: &H) -> impl Iterator<Item = H::Device> {
 }
 
 /// Opens a device and starts it.
+///
+/// Every attempt has a [`Health`] of its own, so that a device that failed to
+/// open or start cannot speak for the one used instead.
 fn open<D: DeviceTrait>(
     device: &D,
     mut render: RenderFn,
-    error: &Arc<Mutex<Option<PlaybackError>>>,
-) -> Result<D::Stream, cpal::Error> {
+) -> Result<Output<D::Stream>, cpal::Error> {
     let config = StreamConfig {
         channels: CHANNELS,
         sample_rate: SAMPLE_RATE,
         buffer_size: BufferSize::Fixed(BLOCK_FRAMES),
     };
-    let error = Arc::clone(error);
-    let opened = Instant::now();
-    // When the device last asked for audio, in milliseconds since `opened`.
-    let asked = Arc::new(AtomicU64::new(0));
-    let last_asked = Arc::clone(&asked);
-    let stream = device.build_output_stream(
-        config,
-        move |out: &mut [f32], info: &OutputCallbackInfo| {
-            let latency = latency_frames(info, out.len() / usize::from(CHANNELS));
-            render(out, latency);
-            asked.store(opened.elapsed().as_millis() as u64, Ordering::Relaxed);
-        },
-        move |e: cpal::Error| {
-            let asked = Duration::from_millis(last_asked.load(Ordering::Relaxed));
-            let quiet = opened.elapsed().saturating_sub(asked);
-            if is_final(e.kind(), quiet) {
-                lock(&error).get_or_insert(device_error(e));
-            }
-        },
-        Some(OPEN_TIMEOUT),
-    )?;
-    stream.play()?;
-    Ok(stream)
+    let health = Arc::new(Health::default());
+    let (blocks, errors) = (Arc::clone(&health), Arc::clone(&health));
+    let stream = device
+        .build_output_stream(
+            config,
+            move |out: &mut [f32], info: &OutputCallbackInfo| {
+                if blocks.abandoned.load(Ordering::Relaxed) {
+                    out.fill(0.0);
+                    return;
+                }
+                render(out, latency_frames(info, out.len() / usize::from(CHANNELS)));
+                blocks.rendered.fetch_add(1, Ordering::Relaxed);
+            },
+            move |e: cpal::Error| errors.report(e, Instant::now()),
+            Some(OPEN_TIMEOUT),
+        )
+        .and_then(|stream| stream.play().map(|()| stream))
+        .inspect_err(|_| health.abandoned.store(true, Ordering::Relaxed))?;
+    Ok(Output {
+        _stream: stream,
+        health,
+        started: Instant::now(),
+    })
+}
+
+/// What one attempt to use a device has told us.
+#[derive(Default)]
+struct Health {
+    /// The attempt failed. A device that opens after its timeout must not render,
+    /// because that would move the clock of the device used instead.
+    abandoned: AtomicBool,
+    /// Blocks rendered so far.
+    rendered: AtomicU64,
+    // Never locked while audio is rendered.
+    errors: Mutex<Errors>,
+}
+
+#[derive(Default)]
+struct Errors {
+    /// The device said that no more audio will come.
+    ended: Option<PlaybackError>,
+    /// The first error since the last block that the device may recover from.
+    doubt: Option<Doubt>,
+}
+
+struct Doubt {
+    error: PlaybackError,
+    since: Instant,
+    /// [`Health::rendered`] at that moment.
+    rendered: u64,
+}
+
+impl Health {
+    fn report(&self, e: cpal::Error, now: Instant) {
+        let rendered = self.rendered.load(Ordering::Relaxed);
+        let mut errors = lock(&self.errors);
+        if ends_the_stream(e.kind()) {
+            errors.ended.get_or_insert(device_error(e));
+        } else if errors.doubt.as_ref().is_none_or(|d| d.rendered != rendered) {
+            errors.doubt = Some(Doubt {
+                error: device_error(e),
+                since: now,
+                rendered,
+            });
+        }
+    }
+
+    /// The error that stopped the output, if any. An error the device may recover
+    /// from counts when no block has followed it for longer than [`STALLED`],
+    /// not counting the time before the device was started.
+    fn take_error(&self, started: Instant, now: Instant) -> Option<PlaybackError> {
+        let rendered = self.rendered.load(Ordering::Relaxed);
+        let mut errors = lock(&self.errors);
+        if errors.ended.is_some() {
+            return errors.ended.take();
+        }
+        let doubt = errors.doubt.take_if(|d| {
+            d.rendered != rendered || now.saturating_duration_since(d.since.max(started)) > STALLED
+        })?;
+        (doubt.rendered == rendered).then_some(doubt.error)
+    }
 }
 
 fn device_error(e: cpal::Error) -> PlaybackError {
     PlaybackError::Device(e.to_string())
 }
 
-/// Whether an error reported while playing means that no more audio will come,
-/// given how long ago the device last asked for some.
-///
-/// The device recovers from most errors: ALSA's PulseAudio plugin, for one,
-/// reports a few while it connects.
-fn is_final(kind: ErrorKind, quiet: Duration) -> bool {
-    let ends_the_stream = matches!(
+/// Whether an error reported while playing always means that no more audio will
+/// come. The device recovers from most others: ALSA's PulseAudio plugin, for
+/// one, reports a few while it connects.
+fn ends_the_stream(kind: ErrorKind) -> bool {
+    matches!(
         kind,
         ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::HostUnavailable
-    );
-    ends_the_stream || quiet > STALLED
+    )
 }
 
 /// Frames not yet heard at the end of a block of `block` frames.

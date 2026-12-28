@@ -25,10 +25,15 @@ struct Script {
     play_fails: Vec<&'static str>,
     /// Every device that was opened, in order.
     opened: Vec<&'static str>,
+    /// Errors that a device reports while it is being opened.
+    on_open: Vec<(&'static str, ErrorKind)>,
+    /// How long opening takes after the first of those errors.
+    open_takes: Duration,
     config: Option<StreamConfig>,
     playing: bool,
-    callback: Option<Box<dyn FnMut(Duration, usize)>>,
-    report: Option<Box<dyn FnMut(Error)>>,
+    /// What each opened device was given, in order.
+    callbacks: Vec<Box<dyn FnMut(Duration, usize)>>,
+    reports: Vec<Box<dyn FnMut(Error)>>,
 }
 
 thread_local! {
@@ -101,7 +106,7 @@ impl DeviceTrait for FakeDevice {
         &self,
         config: StreamConfig,
         mut data_callback: D,
-        error_callback: E,
+        mut error_callback: E,
         _timeout: Option<Duration>,
     ) -> Result<FakeStream, Error>
     where
@@ -112,18 +117,26 @@ impl DeviceTrait for FakeDevice {
         assert_eq!(T::FORMAT, SampleFormat::F32);
         SCRIPT.with_borrow_mut(|script| {
             script.opened.push(self.0);
-            if script.build_fails.contains(&self.0) {
-                return Err(failure(self.0));
+            for (i, (_, kind)) in script.on_open.iter().filter(|e| e.0 == self.0).enumerate() {
+                if i == 1 {
+                    std::thread::sleep(script.open_takes);
+                }
+                error_callback(Error::new(*kind));
             }
             script.config = Some(config);
-            script.report = Some(Box::new(error_callback));
-            script.callback = Some(Box::new(move |latency, frames| {
+            script.reports.push(Box::new(error_callback));
+            script.callbacks.push(Box::new(move |latency, frames| {
                 let callback = StreamInstant::from_millis(5_000);
                 let playback = callback + latency;
                 let info = OutputCallbackInfo::new(OutputStreamTimestamp { callback, playback });
                 let mut out = vec![T::EQUILIBRIUM; frames * usize::from(config.channels)];
                 data_callback(&mut out, &info);
             }));
+            // Like a device that opens after the timeout, a failed one keeps
+            // what it was given.
+            if script.build_fails.contains(&self.0) {
+                return Err(failure(self.0));
+            }
             Ok(FakeStream(self.0))
         })
     }
@@ -211,7 +224,7 @@ fn opens_a_stereo_stream_and_passes_the_latency_on() {
         assert!(script.playing);
         let config = script.config.unwrap();
         assert_eq!((config.channels, config.sample_rate), (2, 44_100));
-        let callback = script.callback.as_mut().unwrap();
+        let callback = script.callbacks.last_mut().unwrap();
         callback(Duration::from_millis(100), 1_000);
         callback(Duration::ZERO, 200);
     });
@@ -275,10 +288,20 @@ fn alsa_is_the_last_resort() {
     );
 }
 
+/// The device opened last reports an error.
 fn report(kind: ErrorKind, message: &'static str) {
     SCRIPT.with_borrow_mut(|script| {
-        script.report.as_mut().unwrap()(Error::with_message(kind, message));
+        script.reports.last_mut().unwrap()(Error::with_message(kind, message));
     });
+}
+
+/// The device opened as number `index` asks for a block.
+fn ask(index: usize) {
+    SCRIPT.with_borrow_mut(|script| script.callbacks[index](Duration::ZERO, 10));
+}
+
+fn outlast_a_stall() {
+    std::thread::sleep(STALLED + Duration::from_millis(100));
 }
 
 #[test]
@@ -307,22 +330,89 @@ fn only_errors_that_end_the_stream_are_reported_and_only_once() {
 }
 
 #[test]
-fn a_device_counts_as_stalled_after_a_second() {
-    assert!(!is_final(ErrorKind::BackendError, STALLED));
-    let longer = STALLED + Duration::from_nanos(1);
-    assert!(is_final(ErrorKind::BackendError, longer));
-    assert!(is_final(ErrorKind::StreamInvalidated, Duration::ZERO));
+fn errors_of_a_device_that_did_not_start_are_forgotten() {
+    let (mut backend, result, _calls) = start(Script {
+        defaults: vec!["broken", "speaker"],
+        on_open: vec![("broken", ErrorKind::StreamInvalidated)],
+        play_fails: vec!["broken"],
+        ..Script::default()
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(backend.take_error(), None);
 }
 
 #[test]
-fn any_error_counts_once_the_device_has_stalled() {
-    let (mut backend, _, _calls) = start(working());
-    let wait = || std::thread::sleep(STALLED + Duration::from_millis(100));
-    wait();
-    SCRIPT.with_borrow_mut(|script| script.callback.as_mut().unwrap()(Duration::ZERO, 10));
-    report(ErrorKind::BackendError, "hiccup");
+fn a_device_that_did_not_start_no_longer_renders() {
+    for (build_fails, play_fails) in [(vec!["late"], vec![]), (vec![], vec!["late"])] {
+        let (_backend, result, calls) = start(Script {
+            defaults: vec!["late", "speaker"],
+            build_fails,
+            play_fails,
+            ..Script::default()
+        });
+        assert_eq!(result, Ok(()));
+        ask(0);
+        assert!(calls.try_recv().is_err(), "it would move the clock");
+        ask(1);
+        assert!(calls.try_recv().is_ok());
+    }
+}
+
+#[test]
+fn a_slow_start_is_not_a_stall() {
+    let (mut backend, result, _calls) = start(Script {
+        on_open: vec![("speaker", ErrorKind::BackendError); 2],
+        open_takes: STALLED + Duration::from_millis(100),
+        ..working()
+    });
+    assert_eq!(result, Ok(()));
     assert_eq!(backend.take_error(), None);
-    wait();
+}
+
+#[test]
+fn a_device_that_recovers_from_a_stall_is_not_lost() {
+    let (mut backend, _, _calls) = start(working());
+    outlast_a_stall();
+    report(ErrorKind::Xrun, "the machine was busy");
+    assert_eq!(backend.take_error(), None);
+    ask(0);
+    outlast_a_stall();
+    assert_eq!(backend.take_error(), None);
+}
+
+#[test]
+fn an_error_followed_by_a_stall_is_reported() {
+    let (mut backend, _, _calls) = start(working());
+    ask(0);
     report(ErrorKind::BackendError, "gone");
-    assert!(backend.take_error().is_some());
+    assert_eq!(backend.take_error(), None);
+    outlast_a_stall();
+    let error = backend.take_error().unwrap().to_string();
+    assert!(error.contains("gone"), "{error}");
+    assert_eq!(backend.take_error(), None);
+}
+
+#[test]
+fn a_stall_is_measured_from_the_first_error_after_the_start() {
+    let error = |message: &'static str| Error::with_message(ErrorKind::BackendError, message);
+    let opened = Instant::now();
+    let at = |ms| opened + Duration::from_millis(ms);
+
+    let health = Health::default();
+    health.report(error("first"), at(100));
+    health.report(error("second"), at(900));
+    // Started before the error: the error counts.
+    assert_eq!(health.take_error(at(0), at(1_100)), None);
+    // Started after it: the start counts.
+    assert_eq!(health.take_error(at(500), at(1_101)), None);
+    let taken = health.take_error(at(0), at(1_101)).unwrap().to_string();
+    assert!(taken.contains("first"), "{taken}");
+
+    // A block ends the doubt, and a later error starts a new one.
+    health.report(error("third"), at(2_000));
+    health.rendered.fetch_add(1, Ordering::Relaxed);
+    health.report(error("fourth"), at(3_000));
+    assert_eq!(health.take_error(at(0), at(4_000)), None);
+    let taken = health.take_error(at(0), at(4_001)).unwrap().to_string();
+    assert!(taken.contains("fourth"), "{taken}");
 }
