@@ -59,6 +59,10 @@ NaN, so every comparison on it fails. `temp_stems` makes a folder for `--stems`.
 
 - Wait for the first screen before sending keys. Until the program has set up
   its terminal, keys can be lost.
+- A program notices resizes only once it listens for them, and crossterm starts
+  listening at the first `event::poll` or `event::read`. A program that draws its
+  first screen before that can miss a resize that follows at once, and a real
+  user's too. Call `event::poll(Duration::ZERO)` before the first draw.
 - Never sleep. `wait_for_text` and `wait_until` look again whenever the screen
   changes. When they fail, the message holds the whole screen.
 - A redraw can arrive in pieces. If two things must be true together, test both

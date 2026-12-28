@@ -394,6 +394,12 @@ impl Session {
     }
 
     /// Changes the size of the terminal and tells the program.
+    ///
+    /// A program that does not listen for resizes yet misses it, as it would in
+    /// a real terminal. With crossterm that is until it first asks for events.
+    ///
+    /// When the terminal gets fewer rows and the cursor is below the last one,
+    /// the screen scrolls up, as in xterm.
     pub fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
         let (new_rows, new_cols) = terminal_size(cols, rows)?;
         {
