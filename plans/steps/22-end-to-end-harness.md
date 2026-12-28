@@ -1,6 +1,6 @@
 # Step 22 — End-to-end harness
 
-Status: todo
+Status: done
 Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 04, 06, 07
 Owns: `crates/mg-e2e/`
 
@@ -68,4 +68,42 @@ check. No tmux run is needed.
 
 ## Decisions
 
-(fill in)
+How to write a test is in `crates/mg-e2e/README.md`, with a complete example.
+What later steps should know beyond that:
+
+- **Finding the program.** `bin!("musicgraph")` is a macro, not a function: Cargo
+  gives the path to the compiler of the integration test, so only code expanded
+  there can read it. A wrong name is a compile error.
+- **Waiting.** A wait looks again whenever output arrives. It fails early, with
+  `Error::Ended`, when the program has closed its terminal. `Error` prints the
+  screen as lines in its debug form too, so a plain `unwrap` is readable.
+- **Escape.** Wait for its effect before sending another key, or the program may
+  read both as Alt plus that key. This matters for random-key tests.
+- **Terminal answers.** The harness answers a program that asks for the cursor
+  position or the terminal type. ratatui's `Terminal::clear` asks for the
+  position and fails after two seconds without an answer.
+- **After the exit** the screen holds everything the program wrote, so a test can
+  check that the terminal was restored (`Screen::is_alternate`,
+  `is_cursor_hidden`) and that no panic text is left.
+- **Cleanup** kills the program's whole process group with a signal it cannot
+  ignore. A program that must save something on exit has to be quit with `q`.
+- **Two runs, one cache.** Give both sessions the same `SessionConfig::home`.
+- **Working directory** is the test's own unless `SessionConfig::cwd` is set.
+- **Files.** `write_wav` writes 16-bit files and refuses samples outside -1 to 1
+  rather than clip them. `temp_stems` takes mono samples and writes stereo files,
+  like cached stems.
+- **Levels.** `tone_level_db` is peak level (a full-scale sine is 0 dB), `rms_db`
+  is RMS level (the same sine is -3 dB). `correlation` panics when the lengths
+  differ, so a bounce that is too short cannot pass unnoticed.
+- **Colours** are as the program set them; `Cell::reversed` tells when the
+  terminal shows them swapped.
+- **Lint.** Clippy rejects `unwrap` in helper functions of a test file; start the
+  file with `#![allow(clippy::unwrap_used)]`.
+
+Added to the crate's dependencies: `anyhow` (the error type of `portable-pty`),
+`rustix` (killing a process group without unsafe code) and `crossterm` (the
+fixture program, `mg-e2e-fixture`). All three were already in the lock file.
+
+Checked: the 20 harness tests passed 192 times out of 192 with 32 copies running
+at once. Breaking the cleanup, the cursor answer, the resize, the wait for the
+last output or the deadline check each made at least one test fail.
