@@ -1,6 +1,6 @@
 # Step 04 — DSP basics
 
-Status: todo
+Status: done
 Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 06, 07, 22
 Owns: `crates/mg-dsp/src/{stft,peaks,envelope,filters}.rs`
 
@@ -45,4 +45,42 @@ The signal-processing primitives every view and analysis builds on.
 
 ## Decisions
 
-(fill in)
+- **Frames are not padded.** Frame `i` of `stft` covers `i·hop .. i·hop + n_fft`,
+  and samples after the last whole frame are dropped. A signal shorter than
+  `n_fft` has no frames. To cover a whole signal evenly (step 15 needs this),
+  pad it with `n_fft` zeros at both ends and cut them off after `istft`; a test
+  does exactly that. `istft` fades the first and last few samples, where the
+  window is almost zero, so that edited spectra do not blow up there.
+- **`stft` keeps every spectrum in memory**: 423 MB for ten minutes at 4096/1024.
+  Whole-song analyses should call `Stft::forward` frame by frame instead.
+- **Peak frequencies need more than a parabola.** A parabola on the log magnitude
+  of a Hann window puts 440.2 Hz about 0.1 Hz off, and the limit is 0.05 Hz.
+  After the parabola, `peaks.rs` looks for the offset that would have produced it,
+  using the known shape of the window. Amplitude and phase use the same offset.
+- **Zero-padding.** `Stft::zero_padded(window_len, n_fft)` with
+  `spectral_peaks_into(.., n_fft, window_len, ..)` is what step 15 needs for its
+  padded frames; the four-argument `spectral_peaks` assumes no padding, and would
+  report wrong amplitudes and phases. With padding, the window's side lobes
+  (−31 dB and lower) appear as peaks of their own. Without padding they do not.
+- **Phase** is that of a cosine: `A·cos(2πft + φ)`, `t = 0` at the window start.
+- **Envelope columns are widened to whole 256-sample blocks**, because the pyramid
+  does not keep the samples. "Equals brute force" is tested over those columns;
+  when the edges fall on blocks the result is exact. Columns outside the signal
+  are `(0.0, 0.0)`, so the number of columns is always the one asked for.
+- **`rms_db` of silence is minus infinity**, not a floor value.
+- **`find_trigger`** takes the period as `f32` frames (sample rate ÷ f0). It takes
+  off the filter's delay, so the result is where the fundamental itself crosses
+  zero. A crossing in the first half period of the
+  signal is not found; the next one is returned instead.
+- **Allocation.** `Stft::forward`, `spectral_peaks_into`, `query_into`, the filters
+  and `find_trigger` do not allocate once their buffers have grown.
+- **Outside "Owns":** `mg-dsp` has `symphonia` as a dev-dependency. The recordings
+  are MP3 files and the decoder of step 02 was being written at the same time.
+  Once that is merged, the test's `decode` helper can call `mg-io` instead.
+- **Measured in release:** pyramid for ten minutes 17 ms (limit 200 ms), 400-column
+  query 0.05 ms, 25 800 transforms of 4096 (ten minutes at hop 1024) 0.17 s,
+  64 peaks from noise 0.04 ms, one trigger at 41 Hz 0.04 ms.
+- **Real recordings:** both pass (finite, not flat, equal to brute force). Over 200
+  columns the height runs from 0.001 to 2.105 for "Let It Die" (245 s, −12.5 dB)
+  and from 0.490 to 1.997 for "Aces High" (270 s, −12.8 dB).
+- No tmux run: this step has no "End-to-end" section and nothing on screen.
