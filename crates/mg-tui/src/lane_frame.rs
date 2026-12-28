@@ -121,11 +121,9 @@ impl Widget for LaneFrame<'_> {
         let end = area.right();
         let mut x = area.x + 1;
         let mut put = |x: &mut u16, text: &str, style: Style| {
-            if *x < end {
-                *x = buf
-                    .set_stringn(*x, area.y, text, usize::from(end - *x), style)
-                    .0;
-            }
+            *x = buf
+                .set_stringn(*x, area.y, text, usize::from(end - *x), style)
+                .0;
         };
         put(&mut x, if self.focused { "▸" } else { " " }, title_style);
         let badge_width: usize = badges.iter().map(|(text, _)| 1 + width(text)).sum();
