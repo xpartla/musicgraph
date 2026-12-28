@@ -1,0 +1,5 @@
+---
+source: crates/mg-tui/src/bars.rs
+expression: "\"old text\""
+---
+old text
