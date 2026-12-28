@@ -138,7 +138,8 @@ impl ColorDepth {
 }
 
 /// The nearest entry of the 256-colour palette. The first sixteen entries are
-/// not used, because users change them.
+/// not used, because users change them. When a grey and an entry of the colour
+/// cube are equally near, the cube wins, so that almost black stays black.
 fn to_indexed(color: Color) -> Color {
     let Color::Rgb(r, g, b) = color else {
         return color;
@@ -226,6 +227,8 @@ mod tests {
             ((129, 127, 128), 244),
             ((238, 238, 238), 255),
             ((90, 140, 170), 67),
+            // As far from black as from the darkest grey: stays black.
+            ((4, 4, 4), 16),
         ] {
             let colour = Color::Rgb(rgb.0, rgb.1, rgb.2);
             assert_eq!(to_indexed(colour), Color::Indexed(index), "{rgb:?}");

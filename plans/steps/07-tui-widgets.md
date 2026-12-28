@@ -112,3 +112,10 @@ Implement, one file each:
   ▌⣾⡆⣀   ⣴⣆⢀⡀  ⢰⣦ ⡀  ⢠⣶⡄⣀  ⢀⣴⡄⢀⡀  ⣰⣦          ⢀⣤⡄   ⢠⣠⣄   ⢰⣀⣤    ⡆⣠⡀   ⣇⢠⡄   ⣷⣀⣄
   ▌⣿⣿⣿⣷⣶⣦⣿⣿⣿⣷⣶⣶⣼⣿⣿⣿⣶⣶⣼⣿⣷⣿⣧⣶⣾⣿⣿⣿⣷⣶⣶⣿⣿⣾⣿⣶⣶⣄⣀⣀⣀⣀⣀⣸⣿⣿⣿⣷⣶⣾⣿⣿⣾⣿⣶⣾⣿⣿⣷⣿⣦⣶⣿⣿⣷⣿⣦⣶⣿⣿⣿⣾⣷
   ```
+- **Fix: the tests missed some faults in the widgets.** The full mutation run
+  left nine survivors. Three were gaps in the tests, now covered by
+  `room_for_bars_is_measured_on_the_longest_number`,
+  `a_single_bar_in_view_is_always_shown` and a tie between grey and colour
+  cube in `palette_entries_are_the_nearest`. Six were conditions that made no
+  difference to the result; they were removed from `TimeAxis::span`,
+  `LaneFrame`, `LineWidget`, `TimeRuler::render` and `format_time`.

@@ -130,16 +130,12 @@ fn put_tick(tick: &str, label: &str, color: Color, column: u16, area: Rect, buf:
 impl Widget for TimeRuler<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let area = area.intersection(buf.area);
-        if area.is_empty() || self.axis.span() == 0.0 {
-            return;
+        // An axis without a span has no columns, so nothing is drawn for it.
+        let mut rows = area.rows();
+        if let Some(row) = rows.next() {
+            self.draw_times(row, buf);
         }
-        self.draw_times(Rect { height: 1, ..area }, buf);
-        if let (Some(grid), 2..) = (self.beats, area.height) {
-            let row = Rect {
-                y: area.y + 1,
-                height: 1,
-                ..area
-            };
+        if let (Some(grid), Some(row)) = (self.beats, rows.next()) {
             self.draw_beats(grid, row, buf);
         }
     }
@@ -155,7 +151,11 @@ fn format_time(t: Seconds, step: Seconds) -> String {
     };
     let units = 10u64.pow(decimals);
     let total = (t.abs() * units as f64).round() as u64;
-    let sign = if t < 0.0 && total > 0 { "-" } else { "" };
+    let sign = if t.is_sign_negative() && total > 0 {
+        "-"
+    } else {
+        ""
+    };
     let (seconds, fraction) = (total / units, total % units);
     let whole = format!("{sign}{}:{:02}", seconds / 60, seconds % 60);
     match decimals {
@@ -268,6 +268,24 @@ mod tests {
     }
 
     #[test]
+    fn room_for_bars_is_measured_on_the_longest_number() {
+        // Ten bars. The number 10 needs a column more than the others.
+        let grid = grid(40);
+        let (rows, _) = draw(ruler(0.0, 20.0).beats(&grid), 50, 2);
+        assert_eq!(rows[1], "│1   │2   │3   │4   │5   │6   │7   │8   │9   │10");
+        let (rows, _) = draw(ruler(0.0, 20.0).beats(&grid), 49, 2);
+        assert_eq!(rows[1], "│1       │3        │5        │7        │9");
+    }
+
+    #[test]
+    fn a_single_bar_in_view_is_always_shown() {
+        // Only bar 6, at 10 s, and less room than a bar normally gets.
+        let grid = grid(24);
+        let (rows, _) = draw(ruler(9.9, 10.4).beats(&grid), 3, 2);
+        assert_eq!(rows[1], "│6");
+    }
+
+    #[test]
     fn inconsistent_grids_are_tolerated() {
         let broken = BeatGrid {
             downbeats: vec![7, 0],
@@ -276,6 +294,14 @@ mod tests {
         assert_eq!(draw(ruler(0.0, 1.0).beats(&broken), 10, 2).0[1], "│2   ╵");
         let empty = BeatGrid::default();
         assert_eq!(draw(ruler(0.0, 1.0).beats(&empty), 10, 2).0[1], "");
-        assert_eq!(draw(ruler(1.0, 1.0), 10, 1).0, [""]);
+        for (t0, t1) in [
+            (1.0, 1.0),
+            (2.0, 1.0),
+            (f64::NAN, 1.0),
+            (0.0, f64::INFINITY),
+        ] {
+            let ruler = ruler(t0, t1);
+            assert_eq!(draw(ruler.beats(&grid(9)), 10, 2).0, ["", ""]);
+        }
     }
 }

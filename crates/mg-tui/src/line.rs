@@ -55,7 +55,7 @@ impl<'a> LineWidget<'a> {
         let (width, height) = canvas.size();
         let (low, high) = (f64::from(self.range.0), f64::from(self.range.1));
         let usable = high > low; // false for NaN
-        if !usable || width == 0 || height == 0 {
+        if !usable {
             return;
         }
         // Dot row, not limited to the canvas.
