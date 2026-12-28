@@ -38,11 +38,11 @@ jobs:
     # The published cargo-mutants needs a newer glibc than 22.04 has. Nothing
     # built here is shipped.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [0]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,9 +54,58 @@ jobs:
         with:
           tool: cargo-mutants
       - name: Test every mutant
-        run: |
-          ( while sleep 5; do echo "MEM $(date +%T) $(free -m | awk '/Mem/{print "used=" $3 " avail=" $7} /Swap/{print "swap=" $3}' | tr "\n" " ") top=$(ps -eo rss,etimes,comm --sort=-rss | sed -n 2p | tr -s " ") now=$(ls -t target/mutants/mutants.out/log 2>/dev/null | head -2 | tr "\n" " ")"; done ) &
-          trap "kill $!" EXIT
-          sed -i "s/--jobs 2/--jobs 2 --caught --colors never/" scripts/run-mutants.sh
-          scripts/run-mutants.sh full 0/8
+        run: scripts/run-mutants.sh full ${{ matrix.shard }}/${{ strategy.job-total }}
 
+  slow-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/test-ignored.sh
+
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories sources
+
+  merged-back:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+      - run: scripts/check-merged-back.sh
+
+  report:
+    if: failure() && github.event_name != 'pull_request'
+    needs: [mutants, slow-tests, audit, merged-back]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: scripts/report-nightly.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$NEEDS"

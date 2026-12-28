@@ -5,7 +5,8 @@
 #   scripts/run-mutants.sh full <k/n>                  every mutant in the library crates
 #
 # k/n is the share of the mutants this job tests. Fails when a mutant survives.
-# A mutant that makes the tests hang counts as noticed, and is listed.
+# A mutant that makes the tests hang or run out of memory (see limit-memory.sh)
+# counts as noticed, and is listed.
 set -euo pipefail
 
 mode="${1:-}"
@@ -21,7 +22,7 @@ case "$mode" in
     packages+=(mg-tui)
     scope="everything" ;;
   *)
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2 ;;
 esac
 
@@ -35,7 +36,10 @@ out="${MG_MUTANTS_OUT:-target/mutants}"
 rm -rf "$out"
 mkdir -p "$out"
 status=0
-cargo mutants --config mutants.toml --output "$out" --shard "$shard" \
+# Limits the test programs only. A compiler that ran out of memory would look like
+# a mutant that does not compile, which is not a failure.
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$here/limit-memory.sh" \
+  cargo mutants --config mutants.toml --output "$out" --shard "$shard" \
   --sharding round-robin --jobs 2 "${args[@]}" || status=$?
 
 results="$out/mutants.out"
@@ -54,6 +58,9 @@ missed="$(count missed)"
       printf '\n%s:\n\n```text\n%s\n```\n' "$list" "$(cat "$results/$list.txt")"
     fi
   done
+  # These are among the caught ones. The log is named after the mutant's place.
+  exhausted="$(grep -rlE "memory allocation of [0-9]+ bytes failed" "$results/log" 2>/dev/null | sed "s|.*/||" | sort || true)"
+  [[ -z $exhausted ]] || printf "\nran out of memory:\n\n\`\`\`text\n%s\n\`\`\`\n" "$exhausted"
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 # 0: all caught. 3: some hung, none survived. Anything else is a failure,
