@@ -152,9 +152,12 @@ fn files_that_cannot_be_opened_give_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("notes.wav");
     std::fs::write(&text, "not audio").unwrap();
+    let folder = dir.path().join("folder.wav");
+    std::fs::create_dir(&folder).unwrap();
     for (file, message) in [
         (dir.path().join("missing.wav"), "file not found"),
         (text, "unsupported audio format"),
+        (folder, "cannot read"),
     ] {
         let mut session = open(&file, 160, 45);
         assert!(!session.wait_for_exit(TIMEOUT).unwrap().success());
@@ -174,7 +177,10 @@ fn files_that_cannot_be_opened_give_a_message() {
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
-        assert_eq!(String::from_utf8(output.stderr).unwrap().lines().count(), 1);
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(message.lines().count(), 1);
+        // Reasons given by the system are not repeated.
+        assert!(message.matches("os error").count() <= 1, "{message}");
     }
 }
 
@@ -242,6 +248,29 @@ fn records_what_was_played() {
     assert!(played.len() >= 44_000, "{} samples", played.len());
     let level = tone_level_db(played, 44_100, 440.0);
     assert!((level - -6.0).abs() < 0.5, "{level} dB");
+}
+
+#[test]
+fn a_recording_that_cannot_be_saved_is_reported() {
+    let (_dir, path) = song(&sine(440.0, 0.5, 1.0));
+    // Can be opened, but every write fails.
+    let args = [
+        "--no-audio".as_ref(),
+        "--record-output".as_ref(),
+        "/dev/full".as_ref(),
+        path.as_os_str(),
+    ];
+    let mut session = Session::spawn(bin!("musicgraph"), args, SessionConfig::default()).unwrap();
+    session.wait_for_text(HINTS, TIMEOUT).unwrap();
+    session.send_text("q").unwrap();
+    assert!(!session.wait_for_exit(TIMEOUT).unwrap().success());
+    let screen = session.screen();
+    assert!(!screen.is_alternate());
+    assert_eq!(
+        screen.text().trim(),
+        "musicgraph: the recording was not saved: cannot write /dev/full: \
+         No space left on device (os error 28)"
+    );
 }
 
 /// Presses random keys for 20 seconds, `q` and Control-C excepted, while the

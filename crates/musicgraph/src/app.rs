@@ -309,6 +309,9 @@ pub(crate) struct Transport {
     silent: Option<SilentClock>,
     /// Why there is no sound although it was wanted.
     problem: Option<String>,
+    /// Playing was started and not paused since. If the engine no longer plays,
+    /// it has reached the end, although the last of it may not be heard yet.
+    started: bool,
 }
 
 /// Plays into nothing at the speed of the wall clock.
@@ -346,6 +349,7 @@ impl Transport {
                 audio,
                 silent: None,
                 problem: None,
+                started: false,
             }),
             Err(e) => {
                 let mut transport = Self::silent(audio, false, now)?;
@@ -374,6 +378,7 @@ impl Transport {
                 rendered: 0,
             }),
             problem: None,
+            started: false,
         })
     }
 
@@ -386,6 +391,7 @@ impl Transport {
             *self = Self::silent(self.audio.clone(), false, now)?;
             self.problem = Some(no_sound(&e));
             self.engine.seek(position);
+            self.started = playing;
             if playing {
                 self.engine.play();
             }
@@ -394,20 +400,24 @@ impl Transport {
     }
 
     /// Plays or pauses. At the end, starts again from the beginning.
-    fn toggle(&self) {
+    fn toggle(&mut self) {
         if self.is_playing() {
             self.engine.pause();
+            self.started = false;
             return;
         }
-        if self.position() >= self.duration() {
+        if self.started || self.position() >= self.duration() {
             self.engine.seek(0.0);
         }
         self.engine.play();
+        self.started = true;
     }
 
     /// Moves by `delta`, but not beyond either end.
-    fn seek_by(&self, delta: Seconds) {
+    fn seek_by(&mut self, delta: Seconds) {
         self.engine.seek(self.position() + delta);
+        // After the end this leaves the engine paused somewhere else.
+        self.started = self.is_playing();
     }
 
     fn is_playing(&self) -> bool {
@@ -440,6 +450,7 @@ fn no_sound(e: &PlaybackError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -778,6 +789,64 @@ mod tests {
         }
     }
 
+    /// A pretend device that is always a tenth of a second behind.
+    #[derive(Clone, Default)]
+    struct SlowDevice(Arc<Mutex<Option<RenderFn>>>);
+
+    const LATENCY: usize = 4_410;
+
+    impl Backend for SlowDevice {
+        fn start(&mut self, render: &dyn Fn() -> RenderFn) -> Result<(), PlaybackError> {
+            *self.0.lock().unwrap() = Some(render());
+            Ok(())
+        }
+    }
+
+    impl SlowDevice {
+        fn advance(&self, frames: usize) {
+            let mut render = self.0.lock().unwrap();
+            render.as_mut().unwrap()(&mut vec![0.0; frames * 2], LATENCY as u64);
+        }
+    }
+
+    #[test]
+    fn space_works_while_the_last_sound_is_still_on_its_way() {
+        let audio = mono(vec![0.1; 6 * 44_100]);
+        let device = SlowDevice::default();
+        let transport = Transport::on(device.clone(), audio.clone(), Instant::now()).unwrap();
+        let mut app = App::new("song.wav".into(), 0.0, &audio, transport);
+        let ending = |app: &App| {
+            assert!(!app.transport.is_playing());
+            let position = app.transport.position();
+            assert!((5.8..6.0).contains(&position), "{position}");
+        };
+        press(&mut app, SPACE);
+        device.advance(6 * 44_100);
+        ending(&app);
+        press(&mut app, SPACE);
+        device.advance(44_100);
+        assert!(app.transport.is_playing());
+        assert!((app.transport.position() - 0.9).abs() < 0.01);
+
+        // After a seek back from there, it plays on from the new position.
+        device.advance(5 * 44_100);
+        ending(&app);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, SPACE);
+        device.advance(44_100);
+        assert!(app.transport.is_playing());
+        let position = app.transport.position();
+        assert!((1.7..1.9).contains(&position), "{position}");
+
+        // A pause is not the end, however late it is.
+        press(&mut app, SPACE);
+        device.advance(44_100);
+        let paused_at = app.transport.position();
+        press(&mut app, SPACE);
+        device.advance(44_100);
+        assert!((app.transport.position() - paused_at - 0.9).abs() < 0.01);
+    }
+
     #[test]
     fn records_what_was_played_and_the_pauses() {
         let audio = mono(sine(440.0, 0.5, 10.0));
@@ -795,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "timing is checked in release builds")]
+    #[ignore = "performance; run in release"]
     fn a_frame_takes_under_5_ms() {
         let (app, _) = app(&mono(white_noise(1, 0.5, 600.0)));
         let mut terminal = Terminal::new(TestBackend::new(200, 50)).unwrap();

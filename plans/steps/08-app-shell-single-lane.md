@@ -91,7 +91,8 @@ real music, so look carefully.
 - `mg_tui::TimeAxis` does all the mapping between time and columns. The ruler and
   every plot use the columns of `LaneFrame::inner`.
 - **Step 19:** relative seeks use `position()` alone. With an offset they need
-  `position() + offset`, and "at the end" in `Transport::toggle` needs it too.
+  `position() + offset`, and the comparison with the end in `Transport::toggle` needs
+  it too.
 - **Worker threads:** a panic on another thread than the one that draws leaves the
   terminal as it is, and its message appears in the middle of the screen until the
   next resize. Steps that add such threads should catch panics there.
@@ -113,6 +114,27 @@ real music, so look carefully.
 and again on the way out. The second time moved the cursor back up, so the shell
 wrote over the message. Covered by `a_panic_while_drawing_restores_the_terminal`,
 which runs in a real pseudo-terminal, as do the other tests of `terminal.rs`.
+
+**Found in review**
+
+- Errors from reading and writing files gave their cause twice, because the messages
+  of `mg-io` contain it already. `describe` in `main.rs` leaves out a cause that the
+  message before it gives. Covered by `errors_give_each_cause_once`,
+  `files_that_cannot_be_opened_give_a_message` and
+  `a_recording_that_cannot_be_saved_is_reported`.
+- The frame-time test was never run by `scripts/test-ignored.sh`. It is now marked
+  with a plain `#[ignore]`.
+- On a device with latency, `space` was lost when pressed after the last frame was
+  rendered but before it was heard. `Transport` now remembers that playing was
+  started, so it knows the end from a pause. Covered by
+  `space_works_while_the_last_sound_is_still_on_its_way`.
+
+**Known limits**
+
+- SIGTERM ends the program without restoring the terminal, and a recording that is
+  still running is lost.
+- The whole song is held in memory. A mono file of 30 minutes peaks at about 940 MB
+  while loading and stays at about 630 MB.
 
 **Measured in release:** a frame at 200×50 of a ten-minute signal, 256-colour
 conversion included, takes 0.7 ms (limit 5 ms).

@@ -39,10 +39,26 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("musicgraph: {e:#}");
+            eprintln!("musicgraph: {}", describe(&e));
             ExitCode::FAILURE
         }
     }
+}
+
+/// The error and its causes in one line, without the causes that the message
+/// before them already gives.
+fn describe(e: &anyhow::Error) -> String {
+    let mut text = String::new();
+    let mut last = String::new();
+    for cause in e.chain().map(ToString::to_string) {
+        if text.is_empty() {
+            text.clone_from(&cause);
+        } else if !last.contains(&cause) {
+            text = format!("{text}: {cause}");
+        }
+        last = cause;
+    }
+    text
 }
 
 /// Everything that can fail before the screen is taken over comes first, so
@@ -92,5 +108,23 @@ fn event_loop(terminal: &mut terminal::Terminal, app: &mut App) -> Result<()> {
                 return app.tick(Instant::now());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::anyhow;
+
+    use super::*;
+
+    #[test]
+    fn errors_give_each_cause_once() {
+        let plain = anyhow!("disk full").context("cannot write").context("lost");
+        assert_eq!(describe(&plain), "lost: cannot write: disk full");
+        let repeated = anyhow!("disk full")
+            .context("cannot write: disk full")
+            .context("lost");
+        assert_eq!(describe(&repeated), "lost: cannot write: disk full");
+        assert_eq!(describe(&anyhow!("alone")), "alone");
     }
 }
