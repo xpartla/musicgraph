@@ -1,0 +1,13 @@
+# Build output
+target/
+
+# Test recordings and any other audio: never commit these
+assets/
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.m4a
+
+# Model files
+*.onnx
