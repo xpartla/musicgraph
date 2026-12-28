@@ -166,8 +166,8 @@ quality gates and the release tooling.
   the shape of the kick can change unnoticed. Needs a `bugfix/` branch.
   List: https://github.com/xpartla/musicgraph/actions/runs/52278057311
 - **Fixed: those tests now notice.** The signals were right and have not
-  changed; only the tests were too loose. Single samples of the click, kick and
-  snare are compared with values worked out separately, `white_noise` with the
+  changed; only the tests were too loose. Single samples of the click, kick, snare
+  and hat are compared with values worked out separately, `white_noise` with the
   published SplitMix64 sequence, and the chirp, one-harmonic tone, zero-length
   glide and a harmonic exactly at half the sample rate have tests of their own
   in `testsignal.rs`. Changing what a signal sounds like now fails a test.

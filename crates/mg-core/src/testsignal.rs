@@ -424,6 +424,8 @@ mod tests {
                 (22, 0.546_441_4),
                 (44, 0.331_708_4),
                 (110, 0.074_108_0),
+                (209, -0.007_798_9),
+                (220, 0.006_071_2),
             ],
         );
         assert!(x[221..].iter().all(|s| *s == 0.0));
@@ -503,5 +505,24 @@ mod tests {
         ]
         .map(|(i, tone, fade)| (i, tone + fade * f64::from(noise[i])));
         assert_samples(&snare(), &expected);
+    }
+
+    #[test]
+    fn hat_is_fading_noise_above_8_khz() {
+        // Worked out with a textbook second-order Butterworth high-pass at 8 kHz,
+        // applied twice to the noise, then faded by e^(-t / 12 ms).
+        assert_samples(
+            &hat(),
+            &[
+                (0, -0.102_997_8),
+                (1, 0.300_295_6),
+                (2, -0.313_726_6),
+                (3, 0.142_478_3),
+                (51, -0.245_265_3),
+                (200, 0.370_254_1),
+                (501, 0.126_119_5),
+                (1_002, -0.045_574_4),
+            ],
+        );
     }
 }
