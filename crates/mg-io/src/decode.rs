@@ -6,7 +6,7 @@ use std::path::Path;
 
 use mg_core::{AudioBuffer, SAMPLE_RATE, Seconds};
 use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
@@ -25,9 +25,20 @@ const MARGIN_FRAMES: u64 = 8_192;
 /// packets after a gap depend on earlier ones in MP3, AAC and Vorbis.
 const PREROLL_DIVISOR: u32 = 2;
 
-/// Most frames of silence put in place of lost audio, five minutes at 44.1 kHz.
-/// Damaged timestamps can claim gaps of any length.
-const MAX_SILENCE: u64 = 300 * 44_100;
+/// Most silence put in place of lost audio. Damaged timestamps can claim gaps of
+/// any length.
+const MAX_SILENCE_SECONDS: u32 = 300;
+
+/// Highest sample rate at which all of that is filled in; above it, the silence
+/// is as many frames as here. Music does not use higher rates, but a damaged
+/// header can claim one, and the memory needed grows with it.
+const MAX_SILENCE_RATE: u32 = 192_000;
+
+/// Most frames per packet that a decoder may reserve memory for in advance. Some
+/// formats state the number in the header, where damage can turn it into billions.
+/// The most a real file needs is 131 063, in ADPCM; PCM packets may be longer, since
+/// their decoder reserves more when it meets one.
+const MAX_RESERVED_FRAMES: u64 = 1 << 18;
 
 /// Loads an audio file, or a part of it, as 44.1 kHz stereo.
 ///
@@ -143,7 +154,7 @@ impl Timeline {
             is_exact: track
                 .time_base
                 .is_some_and(|base| (base.numer.get(), base.denom.get()) == (1, rate)),
-            silence_left: MAX_SILENCE,
+            silence_left: u64::from(MAX_SILENCE_SECONDS * rate.min(MAX_SILENCE_RATE)),
         }
     }
 
@@ -284,8 +295,9 @@ impl<'a> Source<'a> {
             }
             // Timestamp of the first frame that is not encoder padding.
             let timestamp = packet.pts.saturating_add(packet.trim_start).get();
-            if self.timeline.is_known() {
-                let frames = packet.dur.get();
+            let frames = packet.dur.get();
+            // Zero when the file does not state it. Then only decoding tells.
+            if self.timeline.is_known() && frames > 0 {
                 let start = self.timeline.start_of(timestamp, frames);
                 if start.saturating_add(frames).saturating_add(preroll) < first {
                     self.timeline.place(timestamp, start, frames);
@@ -357,9 +369,7 @@ fn open_track(
         .as_ref()
         .and_then(|params| params.audio())
         .ok_or_else(|| Error::unsupported(path, "unknown codec"))?;
-    let decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|error| describe(path, error))?;
+    let decoder = make_decoder(params).map_err(|error| describe(path, error))?;
     let rate = decoder.codec_params().sample_rate.unwrap_or(0);
     if !SUPPORTED_RATES.contains(&rate) {
         return Err(Error::unsupported(
@@ -368,6 +378,16 @@ fn open_track(
         ));
     }
     Ok((track.clone(), decoder, rate))
+}
+
+fn make_decoder(
+    params: &AudioCodecParameters,
+) -> symphonia::core::errors::Result<Box<dyn AudioDecoder>> {
+    let mut params = params.clone();
+    params.max_frames_per_packet = params
+        .max_frames_per_packet
+        .map(|frames| frames.min(MAX_RESERVED_FRAMES));
+    symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())
 }
 
 /// Tells a disk problem from a file that is not usable audio.
@@ -384,6 +404,8 @@ fn describe(path: &Path, error: DecodeError) -> Error {
 mod tests {
     use std::io::{self, Cursor, SeekFrom};
 
+    use symphonia::core::audio::Position;
+    use symphonia::core::codecs::audio::well_known::CODEC_ID_PCM_S16LE;
     use symphonia::core::units::TimeBase;
 
     use super::*;
@@ -506,6 +528,33 @@ mod tests {
         assert!(!is_exact(TimeBase::try_new(1, 1_000)));
         assert!(!is_exact(TimeBase::try_new(2, 48_000)));
         assert!(!is_exact(None));
+    }
+
+    #[test]
+    fn five_minutes_of_silence_at_any_usual_rate() {
+        let seconds =
+            |rate: u32| Timeline::new(&Track::new(0), rate).silence_left as f64 / f64::from(rate);
+        for rate in [1_000, 8_000, 44_100, 48_000, 96_000, 192_000] {
+            assert_eq!(seconds(rate), 300.0, "{rate}");
+        }
+        // Higher rates occur in damaged files, not in music, and may not take
+        // more memory than 192 kHz does.
+        assert_eq!(seconds(768_000), 75.0);
+    }
+
+    #[test]
+    fn a_claimed_packet_length_reserves_little_memory() {
+        let capacity = |claimed| {
+            let mut params = AudioCodecParameters::new();
+            params
+                .for_codec(CODEC_ID_PCM_S16LE)
+                .with_sample_rate(44_100)
+                .with_channels(Position::FRONT_LEFT.into())
+                .with_max_frames_per_packet(claimed);
+            make_decoder(&params).unwrap().last_decoded().capacity()
+        };
+        assert_eq!(capacity(1_152), 1_152);
+        assert_eq!(capacity(100_000_000), 262_144);
     }
 
     #[test]

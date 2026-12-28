@@ -111,3 +111,17 @@ write WAV stems. This removes the need for FFmpeg.
 - Real recordings: 245.35 s and 269.48 s, -12 dB on average, identical when
   decoded twice, and ranges equal the full load.
 - This step has no program to run, so there was no tmux run.
+
+**Fixed later**
+
+- Small damaged files could use gigabytes. The longest silence was counted in
+  frames at the rate of the file, so at 1 kHz it was 3.7 hours, which became
+  4.6 GB at 44.1 kHz. It is now five minutes at every rate up to 192 kHz, and as
+  many frames as that above it. `five_minutes_of_silence_at_any_usual_rate` and
+  `a_gap_of_more_than_five_minutes_is_not_filled_in` cover this.
+- Packets skipped before a range counted as silence when a Matroska file did not
+  state their length. They are now decoded. Covered by
+  `a_late_range_in_a_slow_matroska_file_is_intact`.
+- The PCM decoder reserved memory for as many frames per packet as an MP4 file
+  claimed, up to 34 GB per channel, which ended the program. Covered by
+  `a_claimed_packet_length_reserves_little_memory`.
