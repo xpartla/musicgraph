@@ -20,9 +20,10 @@ owner.
    opened, no terminal, a wrong recording path) is checked before it and still
    prints only its message. A warm cache prints no progress.
 2. Build one lane per available stem in the order vocals, guitar, bass, drums,
-   other, piano. Hide lanes whose RMS is more than 40 dB below the mix (key
-   `h` toggles hidden lanes). Each lane holds its stem audio, envelope
-   pyramid and optional analysis results (`LaneData`).
+   other, piano. Hide lanes whose RMS (over all channels, as in PLAN.md
+   section 4) is more than 40 dB below the mix (key `h` toggles hidden lanes).
+   Each lane holds its stem audio, envelope pyramid and optional analysis
+   results (`LaneData`).
 3. Engine: one track per stem plus the original mix. Keys `↑/↓` focus, `m`
    mute, `s` solo. Badges in `LaneFrame`.
 4. Zoom state machine: `Zoom::{Song, Phrase, Cycle}` with keys `1/2/3`, opening
@@ -61,8 +62,8 @@ owner.
    body is rounded to the nearest dot. Where the edge of the body and the peaks
    share a cell, the body's colour wins.
 9. `views/overview.rs`: the strip above the ruler, one row, on the same columns
-   as the lanes. Each cell shows the loudness (RMS) of the original mix,
-   whatever is muted, as one of `▁▂▃▄▅▆▇`, linear and relative to the loudest
+   as the lanes. Each cell shows the loudness (RMS, as in task 2) of the original
+   mix, whatever is muted, as one of `▁▂▃▄▅▆▇`, linear and relative to the loudest
    cell of the strip; only digital silence is empty. Cells outside the visible
    window are dim. Those inside, at least one, have a brighter symbol and a
    highlighted background, so the window shows behind loud and silent parts
@@ -105,6 +106,9 @@ owner.
   louder one, each within one dot, measured from the centre line upwards.
 - The strip for the same two passages, each half of a song: the quieter half is
   at least four steps lower than the louder one.
+- A stereo stem whose channels are opposite is not hidden, and its loudness body
+  and its part of the overview strip are as tall as for the same sound with equal
+  channels.
 - The strip of a song that is equally loud throughout, and of a silent one: the
   cells inside the window differ in colour from those outside, and the
   position's cell from both.

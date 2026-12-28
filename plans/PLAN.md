@@ -120,6 +120,7 @@ changes):
 
 ```rust
 // mg-dsp: RMS per column, over the same columns as `query`; `EnvelopePyramid` also keeps the energy of each block
+// With several channels, the energy is the mean over all samples of all channels, never that of a mono mix.
 EnvelopePyramid::query_rms(&self, t0: Seconds, t1: Seconds, columns: usize) -> Vec<f32>
 EnvelopePyramid::query_rms_into(&self, t0: Seconds, t1: Seconds, columns: usize, out: &mut Vec<f32>)
 // mg-tui: a solid body of this height in front of the peaks, which are then drawn fainter
