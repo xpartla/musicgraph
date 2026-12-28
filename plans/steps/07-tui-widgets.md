@@ -1,6 +1,6 @@
 # Step 07 — TUI widgets
 
-Status: todo
+Status: done
 Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 04, 06, 22
 Owns: `crates/mg-tui/`
 
@@ -62,4 +62,53 @@ Implement, one file each:
 
 ## Decisions
 
-(fill in)
+- **Drawing.** Every widget is `Copy` or `Clone` and implements `Widget` by
+  value, so `frame.render_widget(EnvelopeWidget::new(..), area)` works. All
+  types are re-exported at the crate root.
+- **Time mapping.** `TimeAxis::column(t, width)` includes the left edge of a
+  column; the end of the range belongs to the last column. Use
+  `LaneFrame::inner(area)` for every plot, the ruler included, so that all
+  lanes share the same columns.
+- **`EventLaneWidget`** puts the row names in a column on the left, which moves
+  its time axis. Draw the cursor over `plot_area(inner)`, or call
+  `label_width(0)` to drop the names and keep the columns of the other lanes.
+- **`LineWidget`** puts value `i` of `n` in the middle of the `i`-th of `n`
+  equal parts of the width, and its range fills the height exactly. A curve
+  therefore lines up with a heatmap of the same time range: for bins `a..b`
+  use the range `(a - 0.5, b - 0.5)` in semitones, because a bin's centre is
+  its note. Values outside the range are cut off, not pinned to the edge.
+- **`HeatmapWidget`** expects values column after column (time frame after
+  frame), lowest bin first, which suits `SemitoneGram`. When data is denser
+  than pixels the maximum wins.
+- **Drawing over a heatmap.** Braille dots replace the `▀` of a cell and keep
+  its background, so the lower pixel stays visible. Use `theme.contour` for
+  the curve; white disappears on the bright end of the colour map.
+- **`CursorOverlay`** blends colours halfway to white and never changes a
+  symbol. Draw it last.
+- **256 colours.** Widgets always draw 24-bit colour. The application calls
+  `ColorDepth::detect()` once and `depth.quantize(frame.buffer_mut())` at the
+  end of every frame; this covers all widgets, not only the heatmap. **Step 08
+  has to add that call.**
+- **Colour map.** "Inferno" from matplotlib 3.9.2 (CC0), because its low end is
+  black. A test checks that its lightness rises evenly.
+- **`EquationLine`** drops whole terms and adds them to a `… +n more` that the
+  text already has. If even the first term is too long, that term is cut.
+- **`LaneFrame`** also has a free-text `badge`, which step 18 needs for
+  `♪ equation`.
+- **Extra file:** `text.rs`, private, measures and shortens text the way ratatui
+  draws it.
+- **Speed:** a gallery frame at 200×50, 256-colour conversion included, takes
+  1.1 to 2.5 ms in release, depending on what else runs. The test is ignored in debug builds and is run by
+  `scripts/test-ignored.sh`.
+- **tmux run** (`mg-07`) at 160×45 and 100×30: every widget is present and
+  labelled, nothing overlaps, the picture changes between captures, `q` gives
+  `exit=0`. With `COLORTERM=truecolor` the capture has only 24-bit colours
+  (about 1750 codes), without it only indexed ones (about 560). At 100×30:
+
+  ```text
+  ▌│0:00       │0:01       │0:02        │0:03       │0:04       │0:05        │0:06
+  ▌│1    ╵     ╵     ╵     │2    ╵      ╵     ╵     │3    ╵     ╵      ╵     │4
+  ▌▸EnvelopeWidget + CursorOverlay [S]                    LaneFrame: focused, solo
+  ▌⣾⡆⣀   ⣴⣆⢀⡀  ⢰⣦ ⡀  ⢠⣶⡄⣀  ⢀⣴⡄⢀⡀  ⣰⣦          ⢀⣤⡄   ⢠⣠⣄   ⢰⣀⣤    ⡆⣠⡀   ⣇⢠⡄   ⣷⣀⣄
+  ▌⣿⣿⣿⣷⣶⣦⣿⣿⣿⣷⣶⣶⣼⣿⣿⣿⣶⣶⣼⣿⣷⣿⣧⣶⣾⣿⣿⣿⣷⣶⣶⣿⣿⣾⣿⣶⣶⣄⣀⣀⣀⣀⣀⣸⣿⣿⣿⣷⣶⣾⣿⣿⣾⣿⣶⣾⣿⣿⣷⣿⣦⣶⣿⣿⣷⣿⣦⣶⣿⣿⣿⣾⣷
+  ```

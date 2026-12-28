@@ -10,7 +10,9 @@ TOTAL_GB="${MG_TOTAL_GB:-30}"             # budget for everything listed here
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
-kb() { if [[ -e $1 ]]; then du -sk "$1" 2>/dev/null | cut -f1; else echo 0; fi; }
+# Other agents delete files while this runs. du then fails, printing the size of
+# what is left, or nothing if the folder itself is gone. That is not an error.
+kb() { local size; size="$(du -sk "$1" 2>/dev/null | cut -f1)" || true; echo "${size:-0}"; }
 human() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1f GB", k/1048576; else printf "%.0f MB", k/1024 }'; }
 
 total=0
