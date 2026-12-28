@@ -36,8 +36,19 @@ pub struct EnvelopePyramid {
 impl EnvelopePyramid {
     /// Reads a mono signal once.
     pub fn new(mono: &[f32], sr: u32) -> Self {
-        let mut level: Vec<Range> = mono
-            .chunks(BASE_BLOCK)
+        Self::from_interleaved(mono, 1, sr)
+    }
+
+    /// Reads an interleaved signal once and keeps the lowest and highest sample
+    /// of any channel, so channels cannot cancel each other as they do in a mono
+    /// mix. Without channels the signal is empty.
+    pub fn from_interleaved(samples: &[f32], channels: u16, sr: u32) -> Self {
+        let channels = usize::from(channels);
+        let frames = samples.len().checked_div(channels).unwrap_or(0);
+        // At least one, because `chunks` does not accept zero.
+        let block = BASE_BLOCK * channels.max(1);
+        let mut level: Vec<Range> = samples[..frames * channels]
+            .chunks(block)
             .map(|block| block.iter().fold(NO_SAMPLES, |r, &x| join(r, (x, x))))
             .collect();
         let mut levels = Vec::new();
@@ -181,6 +192,30 @@ mod tests {
                 pyramid.query(t(first), t(first + blocks), columns),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn interleaved_channels_are_joined_and_not_averaged() {
+        let channels = [1, 2, 3].map(|seed| white_noise(seed, 0.5, 0.1));
+        // Two samples of an incomplete frame at the end are ignored.
+        let samples: Vec<f32> = (0..channels[0].len())
+            .flat_map(|i| channels.each_ref().map(|c| c[i]))
+            .chain([9.0, -9.0])
+            .collect();
+        let pyramid = EnvelopePyramid::from_interleaved(&samples, 3, 44_100);
+        let alone = channels.map(|c| EnvelopePyramid::new(&c, 44_100).query(0.0, 0.1, 9));
+        let expected: Vec<Range> = (0..9)
+            .map(|i| alone.iter().map(|c| c[i]).fold(NO_SAMPLES, join))
+            .collect();
+        assert_eq!(pyramid.query(0.0, 0.1, 9), expected);
+    }
+
+    #[test]
+    fn interleaved_signals_without_a_whole_frame_are_empty() {
+        for (samples, channels) in [(&[0.5][..], 0), (&[0.5][..], 2), (&[][..], 2)] {
+            let pyramid = EnvelopePyramid::from_interleaved(samples, channels, 44_100);
+            assert!(pyramid.query(0.0, 1.0, 5).is_empty(), "{channels}");
         }
     }
 

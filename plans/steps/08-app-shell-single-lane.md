@@ -129,6 +129,11 @@ which runs in a real pseudo-terminal, as do the other tests of `terminal.rs`.
   started, so it knows the end from a pause. Covered by
   `space_works_while_the_last_sound_is_still_on_its_way`.
 
+**Found after merging**: sound that is opposite in the left and right channel was
+drawn as silence, and wide stereo sound too small, because the envelope was built
+from the average of the channels. The lane now shows the lowest and highest sample
+of any channel. Covered by `a_lane_shows_the_lowest_and_highest_sample_of_any_channel`.
+
 **Known limits**
 
 - SIGTERM ends the program without restoring the terminal, and a recording that is
