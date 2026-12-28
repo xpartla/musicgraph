@@ -17,6 +17,9 @@ arithmetic."
    and Phrase zoom. With no beat grid, show seconds only. At Phrase zoom all
    of this scrolls with the lanes (PLAN.md section 6); which ticks are shown
    depends on the window length, not on what is in view, or they would flicker.
+   `TimeRuler` thins beats and bars by the number in view, so draw that row in
+   `overlays.rs`. `TimeAxis::column` puts a time exactly at the right edge into
+   the last column; leave such ticks and hits out until they are in view.
 2. Chord strip: a one-row strip of chord labels above the guitar lane (and the
    other lane if it has chords), at Song and Phrase zoom. Labels with
    confidence below 0.3 are dimmed. A label is omitted when its segment is too

@@ -28,7 +28,7 @@ the stem, change K, and read the residual in dB.
    beat grid, drum events, chords. All other DSP (spectra, envelopes, scope,
    equation, resynthesis) is computed live inside the app.
 3. The cursor is driven by the audio clock (frames actually played), never by a
-   timer.
+   timer. Section 5 says how it is smoothed between two readings of that clock.
 4. One guitar lane. No lead/rhythm separation. The guitar lane shows a melody
    line over a chord view. Stereo-pan split is a stretch step.
 5. Pitch is shown as a continuous contour with confidence, not as transcribed
@@ -178,6 +178,10 @@ Lanes whose level is far below the mix are hidden by default.
   back over channels. A tile covers a fixed stretch of the song, not the current
   window, so that scrolling reuses it.
 - Displayed time = frames played ÷ sample rate − device latency − user offset.
+  A sound device updates it only once per block (2048 frames, 46 ms), so
+  step 14 smooths what is shown in between: it runs on evenly, is pulled gently
+  towards the audio clock, never runs backwards while playing and is never more
+  than one block away from the clock.
 - When no lane is muted or replaced, the engine plays the original mix rather
   than the sum of stems.
 
@@ -208,11 +212,15 @@ Rules for scrolling:
 - The picture moves by whole columns, and all lanes, rulers and overlays move
   together. What a column shows depends only on the sound in it, so nothing
   changes shape while it moves.
-- A seek redraws the picture at the new position at once. Pausing stops it where
-  it is. A new window length stretches it about the cursor.
+- A seek redraws the picture at the new position at once. A new window length
+  stretches it about the cursor.
+- Pausing stops the picture at once without a sound device. With one, sound that
+  was already sent is still heard, so the picture runs on for the device latency
+  (about 110 ms on WSLg, 3 columns at 160×45; sometimes more) and then stands
+  still.
 
-Above the lanes, at every zoom level, a one-row strip shows the whole song with
-the current position and the visible window.
+Above the lanes, at every zoom level, a one-row strip shows the loudness of the
+whole song with the current position and the visible window.
 
 Envelope bars show average loudness (RMS) as a solid body, with the peaks
 fainter behind it.
@@ -380,6 +388,8 @@ Rules for layer 3:
 - Generate inputs in the test (short synthetic WAVs or stem folders). Never
   read from `assets/`; it does not exist in CI.
 - Use the harness's isolated cache and config directories.
+- From step 14 on, open songs with `--stems`. A plain song needs the separation
+  model, which CI does not have.
 - Wait for text or a condition; do not sleep. Assert on stable text and cells,
   not on whole screens that contain a running clock.
 - Check audio through `--no-audio --record-output` and the harness's audio
@@ -453,7 +463,7 @@ Extra tests each step owes, beyond its own acceptance list:
 | 11 beats | beats strictly increasing and inside the file | — | tempo between 60 and 200; two overlapping ranges agree within 2 % or a factor of two |
 | 12 drums | events sorted and inside the file; strength and confidence in 0..1 | — | event rate between 0.5 and 25 per second on the drums stem |
 | 13 chords | segments contiguous, non-overlapping, covering the range | — | same as left on real stems |
-| 14 lanes UI | random key sequences never panic with 0 to 6 lanes; for any position, window length and width the cursor keeps its column, and one column further on the lanes show the same, moved by one column; RMS queries equal brute force and never exceed the peaks | random keys for 20 s with stems loaded; both terminal sizes | open each recording through the full pipeline without error; from its middle, the Phrase view changes at least 10 times in a second of playback |
+| 14 lanes UI | random key sequences never panic with 0 to 6 lanes; for any position, window length and width the cursor keeps its column, and one column further on the lanes show the same, moved by one column; RMS queries equal brute force and never exceed the peaks; for any series of clock readings the smoothed position never runs backwards while playing and stays within one block of the clock | random keys for 20 s with stems loaded; both terminal sizes | open each recording through the full pipeline without error; from its middle, the Phrase view changes at least 10 times in a second of playback |
 | 15 equation | residual never increases with K; output length equals input; no NaN for any input including silence | — | residual at K = 64 is better than at K = 1 on every stem |
 | 16, 17, 18 views | render never panics for any cursor, window or missing analysis; at Phrase zoom, one column further on the plot is the same, moved by one column, apart from fixed labels | random keys for 20 s in that zoom level; both terminal sizes | view renders at ten random positions of each recording |
 | 19 polish | arbitrary config file contents never panic | random keys with help and progress screens involved | — |

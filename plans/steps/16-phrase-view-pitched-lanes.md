@@ -24,6 +24,9 @@ semitone, the pitch contour drawn over it, and readouts in musical units.
    with note names at octave boundaries.
 3. Overlay the pitch contour with `LineWidget`: bright where confidence is at
    least 0.5, a gap otherwise. Sub-row precision from Braille dots.
+   `LineWidget` joins a value to the next one inside the earlier column, so draw
+   one cell more than is visible and cut it off; otherwise the last column
+   changes while scrolling.
 4. Readout line at the cursor:
    `A4 +12¢ · 443.1 Hz · n = 69 + 12·log₂(f/440) = 69.12 · conf 0.93`
    and, when vibrato is present at the cursor,
