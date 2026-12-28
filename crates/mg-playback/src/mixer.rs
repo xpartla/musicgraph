@@ -110,12 +110,15 @@ impl Shared {
 
     /// Changes the requested transport state. Never blocks the callback.
     pub(crate) fn update(&self, change: impl Fn(Command) -> Command) {
-        // The closure always returns a value, so this cannot fail.
-        let _ = self
-            .command
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-                Some(change(Command::unpack(word)).pack())
-            });
+        let mut word = self.command.load(Ordering::Acquire);
+        while let Err(current) = self.command.compare_exchange_weak(
+            word,
+            change(Command::unpack(word)).pack(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            word = current;
+        }
     }
 
     /// The frame being heard. A seek counts at once, before the callback has

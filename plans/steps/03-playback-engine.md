@@ -114,5 +114,7 @@ this order: native PulseAudio, ALSA's `pulse` plugin, ALSA default. No
   grew by up to 0.5 s in some runs, mostly on the ALSA route. The clock follows it.
   Whether that matches what is heard needs a person.
 
+**Outside "Owns"**: one mutation exclusion with its reason in `mutants.toml`.
+
 **For the milestone review**: `cargo run -p mg-playback --example beep` plays a
 one-second tone. It was compiled but not run.

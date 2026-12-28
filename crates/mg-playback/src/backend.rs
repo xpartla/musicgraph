@@ -149,7 +149,7 @@ fn open<D: DeviceTrait>(
         move |e: cpal::Error| {
             let asked = Duration::from_millis(last_asked.load(Ordering::Relaxed));
             let quiet = opened.elapsed().saturating_sub(asked);
-            if quiet > STALLED || ends_the_stream(e.kind()) {
+            if is_final(e.kind(), quiet) {
                 lock(&error).get_or_insert(device_error(e));
             }
         },
@@ -163,14 +163,17 @@ fn device_error(e: cpal::Error) -> PlaybackError {
     PlaybackError::Device(e.to_string())
 }
 
-/// Whether an error reported while playing always means that no more audio will
-/// come. The device recovers from most others: ALSA's PulseAudio plugin, for
-/// one, reports a few while it connects.
-fn ends_the_stream(kind: ErrorKind) -> bool {
-    matches!(
+/// Whether an error reported while playing means that no more audio will come,
+/// given how long ago the device last asked for some.
+///
+/// The device recovers from most errors: ALSA's PulseAudio plugin, for one,
+/// reports a few while it connects.
+fn is_final(kind: ErrorKind, quiet: Duration) -> bool {
+    let ends_the_stream = matches!(
         kind,
         ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::HostUnavailable
-    )
+    );
+    ends_the_stream || quiet > STALLED
 }
 
 /// Frames not yet heard at the end of a block of `block` frames.

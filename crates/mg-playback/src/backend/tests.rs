@@ -307,6 +307,14 @@ fn only_errors_that_end_the_stream_are_reported_and_only_once() {
 }
 
 #[test]
+fn a_device_counts_as_stalled_after_a_second() {
+    assert!(!is_final(ErrorKind::BackendError, STALLED));
+    let longer = STALLED + Duration::from_nanos(1);
+    assert!(is_final(ErrorKind::BackendError, longer));
+    assert!(is_final(ErrorKind::StreamInvalidated, Duration::ZERO));
+}
+
+#[test]
 fn any_error_counts_once_the_device_has_stalled() {
     let (mut backend, _, _calls) = start(working());
     let wait = || std::thread::sleep(STALLED + Duration::from_millis(100));
