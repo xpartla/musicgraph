@@ -256,3 +256,11 @@ test, and `main.rs` in `musicgraph` got the stub marker in a comment.
 - `test-real.sh` also ran the sound device test, because its filter `real_`
   matches any part of a name, here `..._at_real_time`. It now leaves out
   `needs_model_*` and `needs_device_*`; `test-real-test.sh` covers this.
+- A mutation job of the nightly died without naming a mutant. The mutant
+  `replace -= with +=` in `NullBackend::advance` makes the playback tests record
+  audio without end, at 0.4 GB per second on the runner. The time limit for a
+  mutant follows from how long the tests take; when step 02 raised it from 20 to
+  about 130 seconds, that was enough to use up the runner's 16 GB. Each test
+  program may now use 4 GB (`limit-memory.sh`), after which it aborts and the
+  mutant counts as caught. The limit does not cover the compiler, whose failure
+  would pass for a mutant that does not compile. `run-mutants-test.sh` covers this.
