@@ -4,11 +4,13 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::TempDir;
 
@@ -42,6 +44,9 @@ pub struct SessionConfig {
     /// default every session gets a new one, deleted with the session. Give two
     /// sessions the same one to test a warm cache or saved settings.
     pub home: Option<PathBuf>,
+    /// How long sending keys or text may take before it fails because the
+    /// program does not read its input; 10 seconds by default.
+    pub send_timeout: Duration,
 }
 
 impl Default for SessionConfig {
@@ -52,6 +57,7 @@ impl Default for SessionConfig {
             env: Vec::new(),
             cwd: None,
             home: None,
+            send_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -90,7 +96,32 @@ impl Key {
     }
 }
 
-type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+/// Bytes on their way to the program.
+struct Input {
+    bytes: Vec<u8>,
+    /// Gets the result once the terminal has taken all bytes.
+    done: Option<Sender<std::io::Result<()>>>,
+}
+
+/// Writes to the terminal, in order. Such a write blocks while the program does
+/// not read its input, so it has a thread of its own; it ends when the program
+/// is killed.
+fn write_input(mut terminal: impl Write, inputs: &Receiver<Input>) {
+    for input in inputs {
+        let result = match terminal
+            .write_all(&input.bytes)
+            .and_then(|()| terminal.flush())
+        {
+            // The terminal has no program left.
+            Err(e) if e.raw_os_error() == Some(Errno::IO.raw_os_error()) => Ok(()),
+            result => result,
+        };
+        if let Some(done) = input.done {
+            // Nobody listens any more after a timeout.
+            let _ = done.send(result);
+        }
+    }
+}
 
 /// Terminal state shared with the thread that reads the program's output.
 struct Shared {
@@ -166,7 +197,7 @@ impl Shared {
     }
 
     /// Feeds the program's output to the screen until the terminal closes.
-    fn read_output(&self, mut output: impl Read, writer: &SharedWriter) {
+    fn read_output(&self, mut output: impl Read, input: &Sender<Input>) {
         /// Reports the end even if the screen model panics.
         struct End<'a>(&'a Shared);
         impl Drop for End<'_> {
@@ -193,9 +224,11 @@ impl Shared {
             };
             self.changed.notify_all();
             if !replies.is_empty() {
-                let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
-                // Failing means the program is gone, which the next read tells.
-                let _ = writer.write_all(&replies).and_then(|()| writer.flush());
+                // The writer only stops after every sender has.
+                let _ = input.send(Input {
+                    bytes: replies,
+                    done: None,
+                });
             }
         }
     }
@@ -204,11 +237,16 @@ impl Shared {
 /// A program running in its own pseudo-terminal.
 ///
 /// Keys sent before the program has set up its terminal may be lost, so wait
-/// for its first screen before sending any. Dropping the session kills the
-/// program and everything in its process group.
+/// for its first screen before sending any.
+///
+/// Dropping the session kills the program if it is still running, together with
+/// its process group. Once [`wait_for_exit`](Self::wait_for_exit) has returned
+/// the program's status nothing is killed any more: background processes
+/// that the program left behind when it exited keep running.
 pub struct Session {
     shared: Arc<Shared>,
-    writer: SharedWriter,
+    input: Sender<Input>,
+    send_timeout: Duration,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     status: Option<ExitStatus>,
@@ -287,6 +325,7 @@ impl Session {
         // While the harness holds this end, the output never ends.
         drop(pty.slave);
 
+        let (input, inputs) = channel();
         let session = Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
@@ -296,21 +335,25 @@ impl Session {
                 }),
                 changed: Condvar::new(),
             }),
-            writer: Arc::new(Mutex::new(writer)),
+            input,
+            send_timeout: config.send_timeout,
             master: pty.master,
             child,
             status: None,
             home,
             _temp_home: temp_home,
         };
-        let (shared, writer) = (Arc::clone(&session.shared), Arc::clone(&session.writer));
+        thread::Builder::new()
+            .name("mg-e2e input".into())
+            .spawn(move || write_input(writer, &inputs))?;
+        let (shared, input) = (Arc::clone(&session.shared), session.input.clone());
         thread::Builder::new()
             .name("mg-e2e output".into())
-            .spawn(move || shared.read_output(output, &writer))?;
+            .spawn(move || shared.read_output(output, &input))?;
         Ok(session)
     }
 
-    /// Presses a named key.
+    /// Presses a named key. Fails like [`send_text`](Self::send_text).
     ///
     /// Programs read an escape followed at once by another key as one key with
     /// Alt held. After [`Key::Escape`], wait for its effect first.
@@ -322,17 +365,32 @@ impl Session {
     /// Types text. Control characters work too: `"\x03"` is Ctrl-C.
     ///
     /// Sending to a program that has exited is not an error, because a test
-    /// cannot know the moment it does.
+    /// cannot know the moment it does. Sending to one that runs but does not
+    /// read its input is: the terminal holds a few thousand characters for it,
+    /// and when it takes no more within [`SessionConfig::send_timeout`], this
+    /// fails with the screen in the message.
     pub fn send_text(&mut self, text: &str) -> Result<()> {
         self.send(text.as_bytes())
     }
 
     fn send(&self, bytes: &[u8]) -> Result<()> {
-        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        writer
-            .write_all(bytes)
-            .and_then(|()| writer.flush())
-            .map_err(|e| Error::Terminal(format!("could not send input: {e}")))
+        let failed = |reason: String| Error::Terminal(format!("could not send input: {reason}"));
+        let (done, result) = channel();
+        self.input
+            .send(Input {
+                bytes: bytes.to_vec(),
+                done: Some(done),
+            })
+            .map_err(|e| failed(e.to_string()))?;
+        match result.recv_timeout(self.send_timeout) {
+            Ok(result) => result.map_err(|e| failed(e.to_string())),
+            Err(RecvTimeoutError::Timeout) => Err(Error::Timeout {
+                awaited: "the program to read its input".into(),
+                timeout: self.send_timeout,
+                screen: self.screen_text(),
+            }),
+            Err(e @ RecvTimeoutError::Disconnected) => Err(failed(e.to_string())),
+        }
     }
 
     /// Changes the size of the terminal and tells the program.

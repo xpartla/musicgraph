@@ -52,7 +52,8 @@ assert!((tone_level_db(&left, 44_100, 440.0) - -6.0).abs() < 0.5);
 ```
 
 `tone_level_db` gives peak level (a full-scale sine is 0 dB), `rms_db` gives RMS
-level (the same sine is -3 dB). `temp_stems` makes a folder for `--stems`.
+level (the same sine is -3 dB). Audio that holds a NaN or infinite sample gives
+NaN, so every comparison on it fails. `temp_stems` makes a folder for `--stems`.
 
 ## Good to know
 
@@ -66,6 +67,9 @@ level (the same sine is -3 dB). `temp_stems` makes a folder for `--stems`.
   program may read both as Alt plus that key.
 - Every session has its own empty cache and config directories. To test a warm
   cache or saved settings, give two sessions the same `SessionConfig::home`.
+- `send_key` and `send_text` fail, with the screen, when the program has stopped
+  reading its input. The terminal first stores a few thousand keys for it, so a
+  random-key test should also check now and then that the screen still reacts.
 - Dropping a session kills the program, also when the test panics.
 - `cell` and `row_text` panic outside the screen; positions are `(row, col)`
   from zero.

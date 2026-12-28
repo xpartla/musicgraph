@@ -87,6 +87,11 @@ What later steps should know beyond that:
   `is_cursor_hidden`) and that no panic text is left.
 - **Cleanup** kills the program's whole process group with a signal it cannot
   ignore. A program that must save something on exit has to be quit with `q`.
+  After `wait_for_exit` has returned a status, nothing more is killed.
+- **A program that stops reading** makes `send_key` and `send_text` fail after
+  `SessionConfig::send_timeout`, but only once the terminal's buffer is full,
+  after thousands of keys. Random-key tests should also wait for the screen to
+  react from time to time.
 - **Two runs, one cache.** Give both sessions the same `SessionConfig::home`.
 - **Working directory** is the test's own unless `SessionConfig::cwd` is set.
 - **Files.** `write_wav` writes 16-bit files and refuses samples outside -1 to 1
@@ -94,7 +99,8 @@ What later steps should know beyond that:
   like cached stems.
 - **Levels.** `tone_level_db` is peak level (a full-scale sine is 0 dB), `rms_db`
   is RMS level (the same sine is -3 dB). `correlation` panics when the lengths
-  differ, so a bounce that is too short cannot pass unnoticed.
+  differ, so a bounce that is too short cannot pass unnoticed. A NaN or infinite
+  sample makes all three NaN, so no comparison on broken audio passes.
 - **Colours** are as the program set them; `Cell::reversed` tells when the
   terminal shows them swapped.
 - **Lint.** Clippy rejects `unwrap` in helper functions of a test file; start the
@@ -104,6 +110,6 @@ Added to the crate's dependencies: `anyhow` (the error type of `portable-pty`),
 `rustix` (killing a process group without unsafe code) and `crossterm` (the
 fixture program, `mg-e2e-fixture`). All three were already in the lock file.
 
-Checked: the 20 harness tests passed 192 times out of 192 with 32 copies running
+Checked: the 23 harness tests passed 192 times out of 192 with 32 copies running
 at once. Breaking the cleanup, the cursor answer, the resize, the wait for the
 last output or the deadline check each made at least one test fail.

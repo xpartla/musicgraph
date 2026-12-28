@@ -2,6 +2,9 @@
 //!
 //! Except for [`read_wav`], these take plain samples. For levels and tones give
 //! them one channel at a time, from `AudioBuffer::channel` or `to_mono`.
+//!
+//! When a sample is NaN or infinite the results are NaN, which fails every
+//! comparison, so broken audio passes neither as silence nor as sound.
 
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -41,6 +44,9 @@ pub fn rms_db(samples: &[f32]) -> f64 {
     if samples.is_empty() {
         return f64::NEG_INFINITY;
     }
+    if !all_finite(samples) {
+        return f64::NAN;
+    }
     let energy: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
     10.0 * (energy / samples.len() as f64).log10()
 }
@@ -56,6 +62,9 @@ pub fn rms_db(samples: &[f32]) -> f64 {
 /// compare slices.
 pub fn correlation(a: &[f32], b: &[f32]) -> f64 {
     assert_eq!(a.len(), b.len(), "signals of different lengths");
+    if !all_finite(a) || !all_finite(b) {
+        return f64::NAN;
+    }
     let mean = |x: &[f32]| x.iter().map(|s| f64::from(*s)).sum::<f64>() / x.len() as f64;
     let (mean_a, mean_b) = (mean(a), mean(b));
     let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
@@ -89,6 +98,10 @@ pub fn tone_level_db(samples: &[f32], sr: u32, freq: f64) -> f64 {
     if samples.is_empty() {
         return f64::NEG_INFINITY;
     }
+    // The maths below would turn NaN into silence.
+    if !all_finite(samples) {
+        return f64::NAN;
+    }
     let step = TAU / samples.len() as f64;
     let coefficient = 2.0 * (TAU * freq / f64::from(sr)).cos();
     let (mut s1, mut s2, mut total) = (0.0, 0.0, 0.0);
@@ -101,6 +114,10 @@ pub fn tone_level_db(samples: &[f32], sr: u32, freq: f64) -> f64 {
     // Rounding can push the power of silence just below zero.
     let power = (s1 * s1 + s2 * s2 - coefficient * s1 * s2).max(0.0);
     20.0 * (2.0 * power.sqrt() / total).log10()
+}
+
+fn all_finite(samples: &[f32]) -> bool {
+    samples.iter().all(|s| s.is_finite())
 }
 
 #[cfg(test)]
@@ -154,6 +171,21 @@ mod tests {
         for x in [&[][..], &[0.0; 1_000]] {
             assert_eq!(rms_db(x), f64::NEG_INFINITY);
             assert_eq!(tone_level_db(x, SAMPLE_RATE, 440.0), f64::NEG_INFINITY);
+        }
+    }
+
+    #[test]
+    fn broken_audio_has_no_measurement() {
+        let good = sine(440.0, 0.5, 1.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut x = good.clone();
+            x[100] = bad;
+            // NaN fails every comparison, so neither "is silent" nor "is loud"
+            // can pass.
+            assert!(tone_level_db(&x, SAMPLE_RATE, 440.0).is_nan(), "{bad}");
+            assert!(rms_db(&x).is_nan(), "{bad}");
+            assert!(correlation(&x, &good).is_nan(), "{bad}");
+            assert!(correlation(&x, &vec![0.0; x.len()]).is_nan(), "{bad}");
         }
     }
 

@@ -2,7 +2,6 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use std::path::Path;
-use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 use mg_e2e::{Color, Error, Key, Screen, Session, SessionConfig, bin};
@@ -260,25 +259,68 @@ fn dropping_reaches_programs_that_ignore_a_hang_up_and_their_children() {
 
 #[test]
 fn parallel_sessions_do_not_interfere() {
-    let together = Barrier::new(2);
-    let run = |presses: usize| {
-        let mut app = fixture(SessionConfig::default());
+    let mut sessions = [3, 8].map(|presses| (presses, fixture(SessionConfig::default())));
+    std::thread::scope(|scope| {
+        for (presses, app) in &mut sessions {
+            scope.spawn(move || {
+                for n in 1..=*presses {
+                    app.send_key(Key::Space).unwrap();
+                    app.wait_for_text(&format!("count: {n}."), TIMEOUT).unwrap();
+                }
+            });
+        }
+    });
+    // Both are still running, each with its own count and cache.
+    for (presses, app) in &sessions {
+        assert_eq!(app.row_text(1), format!("count: {presses}."));
         let cache = app.cache_dir();
         assert_eq!(app.row_text(4), format!("cache: {}.", cache.display()));
-        together.wait();
-        for n in 1..=presses {
-            app.send_key(Key::Space).unwrap();
-            app.wait_for_text(&format!("count: {n}."), TIMEOUT).unwrap();
-        }
-        // Both are still running here, each with its own count.
-        together.wait();
-        assert_eq!(app.row_text(1), format!("count: {presses}."));
-        cache
+    }
+    assert_ne!(sessions[0].1.cache_dir(), sessions[1].1.cache_dir());
+}
+
+#[test]
+fn sending_to_a_program_that_stopped_reading_fails_with_the_screen() {
+    let timeout = Duration::from_millis(300);
+    let config = SessionConfig {
+        send_timeout: timeout,
+        ..SessionConfig::default()
     };
-    std::thread::scope(|scope| {
-        let (a, b) = (scope.spawn(|| run(3)), scope.spawn(|| run(8)));
-        assert_ne!(a.join().unwrap(), b.join().unwrap());
-    });
+    let script = "stty raw -echo; echo ready; exec sleep 600";
+    let mut app = Session::spawn("/bin/sh", ["-c", script], config).unwrap();
+    app.wait_for_text("ready", TIMEOUT).unwrap();
+    let pid = app.process_id().unwrap();
+
+    // Far more than the terminal holds for a program that does not read.
+    let start = Instant::now();
+    let error = app.send_text(&"x".repeat(1 << 20)).unwrap_err();
+    assert!(start.elapsed() >= timeout);
+    assert!(matches!(error, Error::Timeout { .. }));
+    let message = error.to_string();
+    assert!(message.contains("read its input"), "{message}");
+    assert!(message.contains("ready"), "{message}");
+    // Keys do not get past the text that is stuck, and fail in the same way.
+    let error = app.send_key(Key::Up).unwrap_err();
+    assert!(matches!(error, Error::Timeout { .. }));
+
+    drop(app);
+    assert!(!is_running(pid));
+}
+
+#[test]
+fn a_long_text_arrives_whole() {
+    let mut app = shell("stty raw -echo; echo ready; head -c 300000 | wc -c; echo done");
+    app.wait_for_text("ready", TIMEOUT).unwrap();
+    app.send_text(&"x".repeat(300_000)).unwrap();
+    app.wait_for_text("300000", TIMEOUT).unwrap();
+}
+
+#[test]
+fn sending_after_the_exit_is_not_an_error() {
+    let mut app = shell("exit 0");
+    app.wait_for_exit(TIMEOUT).unwrap();
+    app.send_key(Key::Up).unwrap();
+    app.send_text(&"x".repeat(100_000)).unwrap();
 }
 
 #[test]
