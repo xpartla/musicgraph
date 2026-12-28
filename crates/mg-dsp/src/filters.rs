@@ -98,9 +98,8 @@ impl Biquad {
 ///
 /// Reads six periods before `around_frame` and one and a half after. A
 /// crossing in the first half period of the signal is not found; the next one is
-/// returned instead. Without a crossing (silence,
-/// or a period that is not at least two frames) this is `around_frame`, limited
-/// to the last sample.
+/// returned instead. Without a crossing (silence, or a period that is not at
+/// least two frames) this is `around_frame`, limited to the last sample.
 pub fn find_trigger(samples: &[f32], around_frame: usize, period_frames: f32) -> usize {
     let fallback = around_frame.min(samples.len().saturating_sub(1));
     if !(2.0..f32::MAX).contains(&period_frames) {
@@ -128,7 +127,7 @@ pub fn find_trigger(samples: &[f32], around_frame: usize, period_frames: f32) ->
             let y = filters.iter_mut().fold(f64::from(*x), |x, f| f.step(x));
             let before = std::mem::replace(&mut previous, y);
             (before.is_sign_negative() && y.is_sign_positive())
-                .then(|| frame as f64 - y / (y - before) - delay)
+                .then_some(frame as f64 - y / (y - before) - delay)
         })
         .filter(|crossing| (0.0..samples.len() as f64).contains(crossing))
         .min_by(|a, b| {
