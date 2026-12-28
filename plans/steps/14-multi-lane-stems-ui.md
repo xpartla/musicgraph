@@ -52,7 +52,7 @@ This is an integration step; give it one owner.
   after a page flip.
 - A lane with no analysis data renders without error.
 - Frame time under 8 ms on 200×50 with six lanes in release.
-- Manual check by the human: mute and solo are audible and click-free.
+- For the milestone review (does not block merging): mute and solo are audible and click-free.
 
 ## End-to-end
 

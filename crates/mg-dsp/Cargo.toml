@@ -1,0 +1,18 @@
+[package]
+name = "mg-dsp"
+description = "Signal-processing primitives"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mg-core.workspace = true
+realfft = "3.5.1"
+
+[dev-dependencies]
+proptest = "1.12.0"
+symphonia = { version = "0.6.1", features = ["mp3"] }

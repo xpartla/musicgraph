@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, "release/**", main]
+    # 'edited' covers a new title, body or target branch, which the
+    # attribution, branch and release checks depend on.
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [develop, "release/**", main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run that is still going for it.
+# Runs on develop, release branches and main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash # with pipefail, unlike the default
+
+jobs:
+  checks:
+    # Matches the development machine; a newer image would hide glibc problems.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Script tests
+        run: make scripts
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+
+  branch-policy:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check source and target branches
+        # Branch names are untrusted text, so they are passed as variables.
+        env:
+          SOURCE_BRANCH: ${{ github.head_ref }}
+          TARGET_BRANCH: ${{ github.base_ref }}
+        run: scripts/check-branch-policy.sh "$SOURCE_BRANCH" "$TARGET_BRANCH"
+
+  no-attribution:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check title, body and commits
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        run: |
+          scripts/check-attribution.sh text "the title" <<<"$TITLE"
+          scripts/check-attribution.sh text "the body" <<<"$BODY"
+          scripts/check-attribution.sh commits "$RANGE"
+
+  release-check:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with tags and origin/main
+      - name: Check the version
+        env:
+          SOURCE_BRANCH: ${{ github.head_ref }}
+        run: scripts/check-release.sh "$SOURCE_BRANCH" origin/main
+
+  snapshots:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-insta
+      - name: No pending snapshots are committed
+        run: |
+          pending="$(git ls-files '*.snap.new' '*.pending-snap')"
+          if [[ -n $pending ]]; then
+            echo "Review these and commit the accepted snapshots instead:"
+            echo "$pending"
+            exit 1
+          fi
+      - name: Snapshots match, and none is left over
+        run: cargo insta test --workspace --check --unreferenced=reject
+
+  coverage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Measure
+        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - name: Compare with the thresholds
+        run: scripts/coverage-table.sh lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
+
+  mutants:
+    if: github.event_name == 'pull_request'
+    # The published cargo-mutants needs a newer glibc than 22.04 has. Nothing
+    # built here is shipped.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        # A release pull request changes everything since the last release.
+        shard: ${{ fromJSON(github.base_ref == 'main' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]' || '[0,1,2,3]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Test the changed lines
+        # The checked-out commit is the merge of the pull request; its first
+        # parent is the target branch.
+        run: |
+          git diff HEAD^1 HEAD >"$RUNNER_TEMP/changes.diff"
+          scripts/run-mutants.sh changed ${{ matrix.shard }}/${{ strategy.job-total }} "$RUNNER_TEMP/changes.diff"
+
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package
+        run: scripts/package-release.sh
+      - name: The packaged program starts
+        run: |
+          (cd target/dist && sha256sum --check ./*.sha256)
+          tar -xzf target/dist/*.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP"/musicgraph-v*/musicgraph
+      - name: Keep the staging build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@v7
+        with:
+          name: musicgraph-staging
+          path: target/dist/*
+          if-no-files-found: error
+      - name: Keep the release candidate
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: musicgraph-release-candidate
+          path: target/dist/*
+          if-no-files-found: error
+
+  # The one job that branch protection requires. Add new jobs to 'needs'.
+  gate:
+    if: always()
+    needs: [checks, branch-policy, no-attribution, release-check, snapshots, coverage, mutants, package]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # Jobs that do not apply to this event, and so may be skipped.
+          OPTIONAL: ${{ github.event_name != 'pull_request' && 'branch-policy no-attribution release-check mutants' || github.base_ref != 'main' && 'release-check' || '' }}
+        run: scripts/check-gate.sh "$NEEDS" $OPTIONAL

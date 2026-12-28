@@ -49,7 +49,7 @@ let the user hear the equation. "Timbre is a Fourier series."
 - With no f0 (drums lane), the view shows the fixed window and spectrum, and
   does not panic.
 - Frame time under 8 ms on 200×50 in release.
-- Manual check by the human: with K = 1 a bass note sounds like a pure tone;
+- For the milestone review (does not block merging): with K = 1 a bass note sounds like a pure tone;
   raising K makes it converge to the stem.
 
 ## End-to-end

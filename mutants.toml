@@ -1,0 +1,12 @@
+# Exclusions for mutation testing (scripts/run-mutants.sh).
+#
+# A surviving mutant means a line could be wrong without any test noticing.
+# Kill it with a test. Exclude it only when no test could tell the difference,
+# and say why on the same line; the reviewer reads this file. CI rejects an
+# entry without a reason and any other setting. Each pattern is a regular
+# expression matched against the mutant's full name:
+#
+#   'src/audio.rs.*replace \* with /', # why no test can notice
+exclude_re = [
+  'replace system_hosts -> Vec<cpal::Host> with vec!\[Default::default\(\)\]', # the default host is ALSA, the only one in CI, so there the results are the same
+]

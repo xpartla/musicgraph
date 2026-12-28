@@ -1,8 +1,8 @@
 # Step 06 — ONNX stem separation
 
 Status: todo
-Wave: 1 · Depends on: 01 · Parallel with: 02, 03, 04, 07, 22
-Owns: `crates/mg-separate/`, `.github/workflows/model-tests.yml`
+Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 03, 04, 07, 22
+Owns: `crates/mg-separate/`, `.github/workflows/model-tests.yml`, the runtime-library part of `scripts/package-release.sh`
 
 ## Goal
 
@@ -48,7 +48,7 @@ from Rust. No Python anywhere. This is the highest-risk step; start it first.
 - Same input twice gives the same output.
 - Missing model with no network gives a clear error naming the expected path.
 - The example prints the real-time factor; record it in "Decisions".
-- A human listens to stems from a real track in `assets/` (manual check).
+- For the milestone review (does not block merging): stems from a real track sound plausible.
 
 ## End-to-end
 
@@ -59,10 +59,16 @@ from Rust. No Python anywhere. This is the highest-risk step; start it first.
 - CI: the default workflow must build this crate, so ONNX Runtime has to link
   on a clean Ubuntu 22.04 runner with no manual setup. Model tests stay
   `#[ignore]`.
-- Add `.github/workflows/model-tests.yml`: manual dispatch only; restores the
-  model from a cache keyed by its hash (downloading it on a miss) and runs
-  `cargo test -p mg-separate -- --ignored`. Trigger it once on your branch
-  with `gh workflow run` and confirm it is green.
+- Add `.github/workflows/model-tests.yml`: runs on manual dispatch and on pull
+  requests that change `crates/mg-separate/` or the workflow file itself. It
+  restores the model from a cache keyed by its hash (downloading it on a
+  miss) and runs `cargo test -p mg-separate -- --ignored`. It will therefore
+  run on your own pull request; confirm it is green. (A new workflow cannot be
+  dispatched by hand until it exists on the default branch.)
+- Release packaging: if the binary needs the ONNX Runtime library at run time
+  (dynamic loading), extend `scripts/package-release.sh` so the archive ships
+  it next to the binary, and make the program look there first. Confirm the
+  `package` job's archive runs on a machine without your build tree.
 - No tmux run: this step has no interactive program.
 
 ## Notes

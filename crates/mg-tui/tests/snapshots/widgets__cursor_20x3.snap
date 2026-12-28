@@ -1,0 +1,8 @@
+---
+source: crates/mg-tui/tests/widgets.rs
+expression: "format!(\"{backend} {marks}\")"
+---
+" ⣠⠔⠋⠉⠉⠉⠲⢄           "
+"⠞⠁       ⠙⢤⡀       ⣠"
+"           ⠙⠢⣄⣀⣀⣀⠴⠊ "
+      ^

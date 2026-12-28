@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/xpartla/musicgraph"
+
+[workspace.dependencies]
+mg-core = { path = "crates/mg-core" }
+mg-io = { path = "crates/mg-io" }
+mg-playback = { path = "crates/mg-playback" }
+mg-dsp = { path = "crates/mg-dsp" }
+mg-separate = { path = "crates/mg-separate" }
+mg-analysis = { path = "crates/mg-analysis" }
+mg-project = { path = "crates/mg-project" }
+mg-tui = { path = "crates/mg-tui" }
+mg-e2e = { path = "crates/mg-e2e" }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+# Build output is never cleaned automatically and every checkout has its own
+# target folder, so the profiles below trade debugger detail for disk space.
+# Backtraces still carry file and line for workspace crates.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
+
+[profile.release]
+debug = false
+strip = "symbols"
