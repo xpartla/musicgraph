@@ -118,10 +118,10 @@ which runs in a real pseudo-terminal, as do the other tests of `terminal.rs`.
 conversion included, takes 0.7 ms (limit 5 ms).
 
 **tmux run** (`mg-08`, 160×45, release build, silent backend). Both recordings open
-and look like music: "Let It Die" is quiet for the first minute and a half and then
-loud, "Aces High" is loud throughout with visible sections, and neither touches the
+and look like music: "Let It Die" is quiet at first, gets louder at 1:40
+and again at 2:40, "Aces High" is loud throughout with visible sections, and neither touches the
 edges. Playing for 3 s shows 0:03.0, twelve presses of `→` then add a minute, the
-cursor column moves along, `q` and Control-C give `exit=0`. `--from 2:00 --to 2:20`
+cursor moves along (column 27 of 160 at 0:40 of 4:05, column 31 six seconds later), `q` and Control-C give `exit=0`. `--from 2:00 --to 2:20`
 at 100×30, then 80×20 and 120×35, works as well. Part of the first one:
 
 ```text
