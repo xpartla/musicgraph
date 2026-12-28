@@ -1420,9 +1420,12 @@ dependencies = [
 name = "mg-e2e"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "crossterm",
  "hound",
  "mg-core",
  "portable-pty",
+ "rustix",
  "tempfile",
  "thiserror 2.0.27",
  "vt100",
