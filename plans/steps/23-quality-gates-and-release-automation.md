@@ -253,3 +253,6 @@ test, and `main.rs` in `musicgraph` got the stub marker in a comment.
 - `disk.sh` stopped before the total, with the exit code that means "over
   budget", when a file or folder was deleted while it was being measured.
   `disk-test.sh` covers this and both budgets.
+- `test-real.sh` also ran the sound device test, because its filter `real_`
+  matches any part of a name, here `..._at_real_time`. It now leaves out
+  `needs_model_*` and `needs_device_*`; `test-real-test.sh` covers this.
