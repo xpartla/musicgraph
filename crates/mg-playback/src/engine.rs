@@ -222,7 +222,10 @@ impl Engine {
             .replacements
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        held.push(Arc::clone(&audio));
+        // Once each: two entries for one buffer would keep each other alive.
+        if !held.iter().any(|other| Arc::ptr_eq(other, &audio)) {
+            held.push(Arc::clone(&audio));
+        }
         slot.current.store(audio);
         // A count of one means only this list has it, so nobody can take a new
         // reference while it is dropped.

@@ -316,6 +316,34 @@ fn replaced_buffers_are_freed_later() {
     assert!(watch.upgrade().is_none());
 }
 
+#[test]
+fn a_replacement_used_again_and_again_is_still_freed() {
+    let original = level(0.5, 5 * SECOND);
+    let (engine, output) = engine(None, vec![track(StemId::Guitar, &original)]);
+    engine.play();
+    let toggle = |audio: &Arc<AudioBuffer>| {
+        engine
+            .replace_audio(StemId::Guitar, Arc::clone(audio))
+            .unwrap();
+        output.advance(1_000);
+        engine.restore_audio(StemId::Guitar).unwrap();
+        output.advance(1_000);
+    };
+    let cached = level(0.1, 5 * SECOND);
+    let watch = Arc::downgrade(&cached);
+    toggle(&cached);
+    let references = (Arc::strong_count(&cached), Arc::strong_count(&original));
+    for _ in 0..5 {
+        toggle(&cached);
+    }
+    let now = (Arc::strong_count(&cached), Arc::strong_count(&original));
+    assert_eq!(now, references, "references pile up");
+
+    drop(cached);
+    toggle(&level(0.2, 5 * SECOND));
+    assert!(watch.upgrade().is_none());
+}
+
 /// Every change moves the output by no more than a ramp between full levels
 /// does, however quickly changes follow each other.
 #[test]

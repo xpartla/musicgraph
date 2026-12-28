@@ -100,6 +100,9 @@ the callback allocates or frees; removing the list that keeps replaced buffers a
 exception: `arc-swap` allocates once per thread, in the first callback, which is
 normally silent.
 
+**Found in review**: a replacement used more than once was never freed, because the
+list held it twice. `a_replacement_used_again_and_again_is_still_freed` covers it.
+
 **Sound on WSL2.** `cpal` 0.18 has a native PulseAudio host. Backends are tried in
 this order: native PulseAudio, ALSA's `pulse` plugin, ALSA default. No
 `~/.asoundrc` is needed.
