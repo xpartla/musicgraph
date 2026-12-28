@@ -136,7 +136,9 @@ jobs:
 
   mutants:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-22.04
+    # The published cargo-mutants needs a newer glibc than 22.04 has. Nothing
+    # built here is shipped.
+    runs-on: ubuntu-24.04
     timeout-minutes: 28
     strategy:
       fail-fast: false
