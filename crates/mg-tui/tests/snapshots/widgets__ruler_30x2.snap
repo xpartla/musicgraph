@@ -1,0 +1,6 @@
+---
+source: crates/mg-tui/tests/widgets.rs
+expression: backend
+---
+"         │0:05          │0:10 "
+"│2    │3    │4    │5    │6    "
