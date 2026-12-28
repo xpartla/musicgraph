@@ -1,6 +1,6 @@
 # Step 01 — Workspace and core contracts
 
-Status: todo
+Status: done
 Wave: 0 · Depends on: none · Parallel with: nothing (everything waits on this)
 Owns: repository root, `.github/workflows/ci.yml`, `scripts/check-branch-policy.sh`, every crate's `Cargo.toml` and `lib.rs`, all of `crates/mg-core/`
 
@@ -118,4 +118,51 @@ quality gates and the release tooling.
 
 ## Decisions
 
-(fill in)
+- **Contract details PLAN.md left open.** `SeparateError` is
+  `#[non_exhaustive]` with `ModelMissing { path }`, `Model`, `InvalidInput` and
+  `Inference`. `PitchConfig` lives in `mg_analysis::pitch`, has the four fields
+  of step 10 and no default; callers choose the range per stem.
+- **Music helpers** work on `f32`. `hz_to_midi` and `cents_between` return NaN
+  for a frequency that is not positive, so unvoiced frames become gaps in
+  `LineWidget`. `midi_to_name` takes an `i32`; round first.
+- **`AudioBuffer::slice`** rounds both ends to the nearest frame, so adjacent
+  slices join exactly.
+- **JSON.** `serde_json` has its `float_roundtrip` feature on; without it a
+  parsed `f64` can differ in the last bit. NaN and infinity become `null` in
+  JSON and do not load back, so analyses must not produce them.
+- **ONNX Runtime linking: the known hazard is real.** The prebuilt static
+  library that `ort` 2.0.0-rc.15 downloads does not link on Ubuntu 22.04
+  (undefined `__isoc23_strtoll` and others). The error only appears once `ort`
+  is called, so stubs would have hidden it. `mg-separate` therefore declares
+  `ort` with `load-dynamic` and without `download-binaries`. A small probe
+  linked and reported a missing library as an ordinary error. Loading a real
+  library is untested. Step 06 has to supply `libonnxruntime.so` matching
+  `api-31` (ONNX Runtime 1.31), or lower that feature.
+- **`cpal`** builds with the ALSA headers present, so no optional feature was
+  needed. Its `pulseaudio` feature is on, giving step 03 a native PulseAudio
+  host to try first. No device has been opened yet.
+- **Extra module files.** `musicgraph` also has `cli`, `terminal`, `lanes`,
+  `resynth`, `config` and `help`, because steps 08, 14, 18 and 19 own those
+  files but not all of them own `main.rs`. `mg-tui` also has `axis`, `theme`
+  and `marker`. `mg-analysis::pansplit` is left to step 21, which will need one
+  line in `lib.rs`.
+- **Lints.** `missing_docs`, `clippy::unwrap_used` and `clippy::expect_used` are
+  on for the workspace, so CI rejects them. `clippy.toml` allows unwrapping
+  inside tests. Helper functions in a `tests/*.rs` file are not covered by that
+  exception; put `#![allow(clippy::unwrap_used)]` at the top of such a file.
+- **Testing `real_recordings()`.** Changing the environment inside a process is
+  `unsafe`, so the test runs itself again as a child process with the variable
+  set or removed. With the assets folder it returns the two recordings.
+- **Disk.** `target/` is 1.3 GB after debug, clippy, test and release builds;
+  the budgets in `scripts/disk.sh` stay as they are.
+- **Checks.** `make check` runs the same commands as the CI job `checks`,
+  including the branch policy tests.
+- **CI run:** https://github.com/xpartla/musicgraph/actions/runs/52274222536 (`checks`
+  1m49s, `branch-policy` 6s, both green)
+
+### Contract changes
+
+Additive only, also noted in PLAN.md section 4: the variants of
+`SeparateError`, `AudioBuffer::new`, `StemId::name`, `Display` for `StemId`, and
+`Default` for `PitchTrack` and `BeatGrid` (an empty grid with four beats to the
+bar).
