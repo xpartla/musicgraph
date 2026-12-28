@@ -113,3 +113,13 @@ fixture program, `mg-e2e-fixture`). All three were already in the lock file.
 Checked: the 23 harness tests passed 192 times out of 192 with 32 copies running
 at once. Breaking the cleanup, the cursor answer, the resize, the wait for the
 last output or the deadline check each made at least one test fail.
+
+- **Fixed: `resize_redraws_at_the_new_size` failed about once in 1500 runs**, with
+  an empty screen. The fault was in the fixture program, not in the harness. It
+  drew its first frame before it first asked crossterm for events, which is when
+  crossterm starts to listen for resizes, so a resize in between was lost. The
+  screen was empty because the cursor was in the last row, and a terminal that
+  gets fewer rows scrolls up to keep it visible. Covered by
+  `a_resize_right_after_the_first_frame_is_not_lost`. **Step 08:** call
+  `event::poll(Duration::ZERO)` before the first draw, or read the size again for
+  every frame, as ratatui's `Terminal::draw` does.

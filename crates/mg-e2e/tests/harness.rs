@@ -135,6 +135,17 @@ fn resize_redraws_at_the_new_size() {
 }
 
 #[test]
+fn a_resize_right_after_the_first_frame_is_not_lost() {
+    // The pause makes sure that the resize comes before the program first asks
+    // for events.
+    let config = SessionConfig::default();
+    let mut app = Session::spawn(bin!("mg-e2e-fixture"), ["slow"], config).unwrap();
+    app.wait_until(frame_complete, TIMEOUT).unwrap();
+    app.resize(100, 30).unwrap();
+    app.wait_for_text("size: 100x30.", TIMEOUT).unwrap();
+}
+
+#[test]
 fn a_size_of_zero_is_refused() {
     let config = SessionConfig {
         rows: 0,

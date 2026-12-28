@@ -2,9 +2,13 @@
 //!
 //! `space` and up count up, down counts down, `c` asks the terminal where the
 //! cursor is, `x` exits with status 3 and `q` with status 0.
+//!
+//! With the argument `slow` it pauses after every frame, before it looks for
+//! keys and resizes.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use crossterm::cursor::{self, Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode};
@@ -26,10 +30,17 @@ fn main() -> io::Result<ExitCode> {
 }
 
 fn run() -> io::Result<ExitCode> {
+    let slow = std::env::args().any(|arg| arg == "slow");
+    // crossterm starts to notice resizes when it is first asked for events. Ask
+    // before drawing, or a resize just after the first frame is lost.
+    event::poll(Duration::ZERO)?;
     let mut count = 0;
     let mut last_key = String::from("none");
     loop {
         draw(count, &last_key)?;
+        if slow {
+            std::thread::sleep(Duration::from_millis(300));
+        }
         if let Event::Key(key) = event::read()? {
             last_key = format!("{:?}", key.code);
             match key.code {
