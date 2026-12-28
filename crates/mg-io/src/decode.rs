@@ -55,14 +55,9 @@ pub fn load(path: &Path, range: Option<(Seconds, Seconds)>) -> Result<AudioBuffe
 /// Loads the audio between two times, neither of which is NaN.
 fn load_span(path: &Path, from: Seconds, to: Seconds) -> Result<AudioBuffer> {
     let empty_range = || Error::EmptyRange { from, to };
-    let mut source = Source::open(path)?;
+    let source = Source::open(path)?;
     let span = Span::around(from, to, source.rate);
-    if let Some(frame) = seek_target(span.first, source.rate)
-        && !source.seek(frame)
-    {
-        // A failed seek leaves the reader anywhere. Decode from the start.
-        source = Source::open(path)?;
-    }
+    let mut source = source.near(span.first)?;
     let samples = source.decode(span.first, span.last)?;
     if samples.is_empty() && span.first > 0 {
         return Err(empty_range());
@@ -179,6 +174,17 @@ impl<'a> Source<'a> {
             rate,
             jumped_from: None,
         })
+    }
+
+    /// Skips most of what comes before the frame `first`, when the format allows
+    /// it. Otherwise the source starts at the beginning.
+    fn near(mut self, first: u64) -> Result<Self> {
+        match seek_target(first, self.rate) {
+            None => Ok(self),
+            Some(frame) if self.seek(frame) => Ok(self),
+            // A failed seek leaves the reader anywhere.
+            Some(_) => Self::open(self.path),
+        }
     }
 
     /// Moves to the packet that holds `frame`, or an earlier one. Call this only
@@ -343,6 +349,8 @@ fn describe(path: &Path, error: DecodeError) -> Error {
 mod tests {
     use std::io::{self, Cursor, SeekFrom};
 
+    use symphonia::core::units::TimeBase;
+
     use super::*;
 
     #[test]
@@ -395,6 +403,34 @@ mod tests {
         let packet = source.format.next_packet().unwrap().unwrap();
         assert!((140_000..=150_000).contains(&packet.pts.get()));
         assert!(!source.seek(1_000_000), "past the end");
+    }
+
+    #[test]
+    fn a_failed_seek_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.wav");
+        std::fs::write(&path, wav_bytes(200_000)).unwrap();
+        let first_packet = |first| {
+            let mut source = Source::open(&path).unwrap().near(first).unwrap();
+            let packet = source.format.next_packet().unwrap().unwrap();
+            (packet.pts.get(), source.jumped_from)
+        };
+        assert_eq!(first_packet(1_000), (0, None));
+        assert_eq!(first_packet(1_000_000), (0, None));
+        let (pts, origin) = first_packet(150_000);
+        assert!((120_000..=127_950).contains(&pts), "{pts}");
+        assert_eq!(origin, Some(0));
+    }
+
+    #[test]
+    fn ticks_are_converted_to_frames() {
+        let media = Box::new(Cursor::new(wav_bytes(100)));
+        let mut source = Source::from_media(Path::new("a.wav"), media).unwrap();
+        assert_eq!(source.frames_per_tick(), 1.0);
+        source.track.time_base = TimeBase::try_new(3, 22_050);
+        assert_eq!(source.frames_per_tick(), 6.0);
+        source.track.time_base = None;
+        assert_eq!(source.frames_per_tick(), 1.0);
     }
 
     /// A disk with a bad spot in the middle.

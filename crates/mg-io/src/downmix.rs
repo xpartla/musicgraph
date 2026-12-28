@@ -165,8 +165,8 @@ mod tests {
 
     #[test]
     fn unlabelled_channels_alternate() {
-        let out = stereo(&[1.0, 0.5, 0.5, 0.25], Channels::Discrete(4));
-        assert_eq!(out, [0.75, 0.375]);
+        let out = stereo(&[1.0, 0.0, 0.5, 0.25], Channels::Discrete(4));
+        assert_eq!(out, [0.75, 0.125]);
         // Three channels: two left, one right, one scale for both.
         assert_eq!(stereo(&[1.0, 1.0, 1.0], Channels::Discrete(3)), [1.0, 0.5]);
     }

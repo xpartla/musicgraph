@@ -41,7 +41,8 @@ pub fn to_canonical(buffer: AudioBuffer) -> Result<AudioBuffer> {
     };
     let ratio = f64::from(SAMPLE_RATE) / f64::from(buffer.sample_rate);
     let wanted = (frames as f64 * ratio).round() as usize;
-    samples.resize(wanted * channels, 0.0);
+    // The resampler rounds up, so there is never too little.
+    samples.truncate(wanted * channels);
     Ok(AudioBuffer::new(SAMPLE_RATE, buffer.channels, samples))
 }
 

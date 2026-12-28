@@ -184,10 +184,13 @@ fn an_ogg_recording_that_starts_late_counts_from_its_first_sound() {
         "{}",
         whole.duration()
     );
-    let part = load(&path, Some((2.0, 2.5))).unwrap();
-    assert_eq!(part.frames(), 22_050);
-    let error = largest_difference(&part.samples, &whole.slice(2.0, 2.5).samples);
-    assert!(error < 1e-4, "{error}");
+    for from in [2.0, 9.0] {
+        let part = load(&path, Some((from, from + 0.5))).unwrap();
+        assert_eq!(part.frames(), 22_050);
+        let expected = whole.slice(from, from + 0.5);
+        let error = largest_difference(&part.samples, &expected.samples);
+        assert!(error < 1e-4, "{error}");
+    }
 }
 
 #[test]
@@ -364,6 +367,7 @@ fn ranges_without_audio() {
         for (from, to) in [
             (0.5, 0.5),
             (0.8, 0.2),
+            (0.5, 0.4),
             (-2.0, -1.0),
             (-1.0, 0.0),
             (0.5, 0.500_001),
