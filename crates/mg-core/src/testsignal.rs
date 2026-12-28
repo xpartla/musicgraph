@@ -255,11 +255,41 @@ mod tests {
     }
 
     #[test]
+    fn chirp_reaches_its_end_whatever_the_duration() {
+        for (duration, cycles) in [(0.5, 275), (1.0, 550), (3.0, 1_650)] {
+            let x = chirp(100.0, 1_000.0, 0.8, duration);
+            assert!(rising_crossings(&x).abs_diff(cycles) <= 1, "{duration} s");
+        }
+    }
+
+    #[test]
     fn harmonic_tone_has_the_requested_amplitudes() {
         let x = HarmonicTone::new(110.0, &[0.05, 0.4, 0.0, 0.2]).render(1.0);
         for (n, amp) in [(1.0, 0.05), (2.0, 0.4), (3.0, 0.0), (4.0, 0.2), (5.0, 0.0)] {
             assert!((amplitude_at(&x, 110.0 * n) - amp).abs() < 1e-3, "{n}");
         }
+    }
+
+    #[test]
+    fn steady_tone_with_one_harmonic_is_a_sine() {
+        let tone = HarmonicTone::new(440.0, &[0.5]).render(0.1);
+        for (i, (a, b)) in tone.iter().zip(sine(440.0, 0.5, 0.1)).enumerate() {
+            assert!((a - b).abs() < 1e-6, "sample {i}: {a} instead of {b}");
+        }
+    }
+
+    #[test]
+    fn harmonic_exactly_at_nyquist_is_dropped() {
+        // Two octaves in 4410 samples: the pitch is exactly 22 050 Hz, half the
+        // sample rate, at sample 2205.
+        let tone = HarmonicTone {
+            glide_to_hz: Some(44_100.0),
+            ..HarmonicTone::new(11_025.0, &[1.0])
+        };
+        assert_eq!(tone.f0_at(2_205.0 / RATE, 0.1), 22_050.0);
+        let x = tone.render(0.1);
+        assert!(x[2_204].abs() > 0.01, "{}", x[2_204]);
+        assert_eq!(x[2_205..], [0.0; 2_205]);
     }
 
     #[test]
@@ -281,6 +311,16 @@ mod tests {
         assert!((tone.f0_at(2.0, 2.0) - 880.0).abs() < 1e-9);
         // Cycles are the integral of frequency: 660 · 2 / ln 4.
         assert!(rising_crossings(&tone.render(2.0)).abs_diff(952) <= 1);
+    }
+
+    #[test]
+    fn glide_without_a_duration_stays_at_the_start() {
+        let tone = HarmonicTone {
+            glide_to_hz: Some(880.0),
+            ..HarmonicTone::new(220.0, &[1.0])
+        };
+        assert_eq!(tone.f0_at(0.0, 0.0), 220.0);
+        assert_eq!(tone.f0_at(0.5, -1.0), 220.0);
     }
 
     #[test]
@@ -319,6 +359,30 @@ mod tests {
     }
 
     #[test]
+    fn noise_is_the_published_splitmix64_sequence() {
+        // An output z of the generator becomes the sample 2z / 2^64 - 1.
+        let sample = |z: u64| 2.0 * (z as f64 / 2.0_f64.powi(64)) - 1.0;
+        // The reference outputs for seed 0.
+        let reference = [
+            0xE220_A839_7B1D_CDAF,
+            0x6E78_9E6A_A1B9_65F4,
+            0x06C4_5D18_8009_454F,
+            0xF88B_B8A8_724C_81EC,
+            0x1B39_896A_51A8_749B,
+        ];
+        let x = white_noise(0, 1.0, 5.0 / RATE);
+        assert_eq!(x.len(), reference.len());
+        for (x, z) in x.iter().zip(reference) {
+            assert!((f64::from(*x) - sample(z)).abs() < 1e-7, "{z:#x}: {x}");
+        }
+        // Only a sample near zero has the precision to show the low half of z.
+        // This seed was worked out backwards from the output it must give.
+        let x = white_noise(0xBD85_E0AB_7367_4ABD, 1.0, 1.0 / RATE);
+        let error = f64::from(x[0]) - sample(0x7FFF_FFF0_1234_5678);
+        assert!(error.abs() < 1e-14, "{error:e}");
+    }
+
+    #[test]
     fn clicks_are_exactly_one_beat_apart() {
         for (bpm, spacing) in [(120.0, 22_050), (140.0, 18_900), (90.0, 29_400)] {
             let x = click_track(bpm, 4.0);
@@ -337,6 +401,34 @@ mod tests {
         let x = click_track(110.0, 60.0);
         assert_eq!(x[2_405_455], 0.9);
         assert_eq!(x[2_405_454], 0.0);
+    }
+
+    /// Checks single samples against values worked out separately.
+    fn assert_samples(x: &[f32], expected: &[(usize, f64)]) {
+        for &(i, value) in expected {
+            let error = f64::from(x[i]) - value;
+            assert!(error.abs() < 1e-6, "sample {i}: {} not {value}", x[i]);
+        }
+    }
+
+    #[test]
+    fn click_is_a_2_khz_ring_that_fades_within_5_ms() {
+        // 0.9 cos(2π · 2000 t) e^(-t / 1 ms)
+        let x = click_track(60.0, 0.1);
+        assert_samples(
+            &x,
+            &[
+                (0, 0.9),
+                (5, 0.116_929_2),
+                (11, -0.701_300_4),
+                (22, 0.546_441_4),
+                (44, 0.331_708_4),
+                (110, 0.074_108_0),
+                (209, -0.007_798_9),
+                (220, 0.006_071_2),
+            ],
+        );
+        assert!(x[221..].iter().all(|s| *s == 0.0));
     }
 
     #[test]
@@ -380,5 +472,57 @@ mod tests {
             let tail = &drum[length * 9 / 10..];
             assert!(rms(tail) < 0.1 * rms(&drum[..length / 10]));
         }
+    }
+
+    #[test]
+    fn kick_falls_from_120_to_50_hz() {
+        // 0.9 sin(2π c) e^(-t / 80 ms), after c = 50 t + 2.1 (1 - e^(-t / 30 ms))
+        // cycles.
+        assert_samples(
+            &kick(),
+            &[
+                (0, 0.0),
+                (100, 0.870_287_2),
+                (441, 0.447_605_7),
+                (1_000, 0.677_788_6),
+                (2_205, 0.461_199_0),
+                (4_410, 0.040_472_7),
+                (8_820, 0.042_413_8),
+            ],
+        );
+    }
+
+    #[test]
+    fn snare_is_its_noise_added_to_its_tone() {
+        // Tone 0.35 sin(2π · 200 t) e^(-t / 50 ms); noise faded by e^(-t / 40 ms).
+        let noise = white_noise(0x534E, 0.5, 0.2);
+        let expected = [
+            (0, 0.0, 1.0),
+            (55, 0.341_375_7, 0.969_301_9),
+            (500, 0.277_290_9, 0.753_183_3),
+            (1_000, -0.048_713_2, 0.567_285_0),
+            (3_000, -0.055_225_1, 0.182_559_3),
+        ]
+        .map(|(i, tone, fade)| (i, tone + fade * f64::from(noise[i])));
+        assert_samples(&snare(), &expected);
+    }
+
+    #[test]
+    fn hat_is_fading_noise_above_8_khz() {
+        // Worked out with a textbook second-order Butterworth high-pass at 8 kHz,
+        // applied twice to the noise, then faded by e^(-t / 12 ms).
+        assert_samples(
+            &hat(),
+            &[
+                (0, -0.102_997_8),
+                (1, 0.300_295_6),
+                (2, -0.313_726_6),
+                (3, 0.142_478_3),
+                (51, -0.245_265_3),
+                (200, 0.370_254_1),
+                (501, 0.126_119_5),
+                (1_002, -0.045_574_4),
+            ],
+        );
     }
 }

@@ -1,0 +1,7 @@
+---
+source: crates/mg-tui/tests/widgets.rs
+expression: backend
+---
+"⢀⣾⣿⣿⣶⡀⣠⣾⣿⣿⣦⢀⣴⣿⣿⣷⣄"
+"⣿⣿⣿⣿⣿⡿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿"
+" ⠙⠛⠛⠋ ⠈⠛⠛⠛⠉ ⠉⠛⠛⠋⠁"
