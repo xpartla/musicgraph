@@ -70,6 +70,9 @@ The signal-processing primitives every view and analysis builds on.
   the code and failed now and then; both now use the same constant, and the input
   that showed it is a fixed case. Columns outside the signal
   are `(0.0, 0.0)`, so the number of columns is always the one asked for.
+- **Audio with several channels** goes into `EnvelopePyramid::from_interleaved`, which
+  keeps the lowest and highest sample of any channel. A mono mix would lose sound
+  that is opposite in two channels. It was added by a bug fix after this step.
 - **`rms_db` of silence is minus infinity**, not a floor value.
 - **`find_trigger`** takes the period as `f32` frames (sample rate ÷ f0). It takes
   off the filter's delay, so the result is where the fundamental itself crosses

@@ -53,7 +53,8 @@ struct Lane {
 
 impl Lane {
     fn new(id: StemId, title: &'static str, audio: &AudioBuffer) -> Self {
-        let envelope = EnvelopePyramid::new(&audio.to_mono(), audio.sample_rate);
+        let envelope =
+            EnvelopePyramid::from_interleaved(&audio.samples, audio.channels, audio.sample_rate);
         let peak = envelope
             .query(0.0, audio.duration(), 1)
             .first()
@@ -706,6 +707,41 @@ mod tests {
         let lane = |x: f32| Lane::new(StemId::Mix, "Mix", &mono(vec![x; 1_000]));
         assert!((lane(-0.5).full_scale - 0.5 / HEADROOM).abs() < 1e-6);
         assert!((lane(0.5).full_scale - 0.5 / HEADROOM).abs() < 1e-6);
+    }
+
+    /// Stereo audio with these two channels.
+    fn stereo(left: &[f32], right: &[f32]) -> AudioBuffer {
+        let samples = left.iter().zip(right).flat_map(|(&l, &r)| [l, r]);
+        AudioBuffer::new(SAMPLE_RATE, 2, samples.collect())
+    }
+
+    #[test]
+    fn a_lane_shows_the_lowest_and_highest_sample_of_any_channel() {
+        let tone = sine(441.0, 0.5, 1.0);
+        let scaled = |gain: f32| tone.iter().map(|x| x * gain).collect::<Vec<_>>();
+        let silence = vec![0.0; tone.len()];
+        let expected = Lane::new(StemId::Mix, "Mix", &mono(tone.clone()));
+        assert!((expected.full_scale - 0.5 / HEADROOM).abs() < 1e-4);
+        for (name, audio) in [
+            ("equal", stereo(&tone, &tone)),
+            ("opposite", stereo(&tone, &scaled(-1.0))),
+            ("left only", stereo(&tone, &silence)),
+            ("right only", stereo(&silence, &tone)),
+        ] {
+            let lane = Lane::new(StemId::Mix, "Mix", &audio);
+            assert!(
+                (lane.full_scale - expected.full_scale).abs() < 1e-6,
+                "{name}"
+            );
+            // Each column spans many periods, so its ends are the peaks.
+            let columns = lane.envelope.query(0.0, 1.0, 50);
+            for (a, b) in columns.iter().zip(expected.envelope.query(0.0, 1.0, 50)) {
+                assert!(
+                    (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+                    "{name}"
+                );
+            }
+        }
     }
 
     /// A pretend sound device.
