@@ -50,7 +50,13 @@ write WAV stems. This removes the need for FFmpeg.
   `--from` without `--to` needs no special case.
 - A range gives the samples that the same part of a full load has, also when the
   file is resampled. It is decoded with a margin and starts on a frame that
-  exists at both rates; tests compare the two in every format.
+  exists at both rates; tests compare the two in every format. One exception: the
+  first packet after a damaged stretch (about 20 ms) can differ when the range
+  starts less than half a second after it, because the decoder then starts fresh.
+- For a range, the packets before it are read but not decoded. The seek functions
+  of `symphonia` are not used: in Matroska they land after the target and still
+  report success, and after damage they disagree with a full load. In files of one
+  minute, a range took 0.02 s at most.
 - `resample::to_canonical` returns a `Result`, unlike in the task above. A buffer
   can have no channels or an absurd rate (damaged headers do), and `rubato` can
   fail. Rates from 1 kHz to 768 kHz are accepted. The channels stay as they are.
@@ -67,6 +73,16 @@ write WAV stems. This removes the need for FFmpeg.
 
 - More than two channels: sides stay, centres go to both at -3 dB, the
   low-frequency channel is dropped, and one scale prevents clipping.
+- Audio is never dropped because of a stated length. For an MP3 without a Xing
+  header `symphonia` guesses the length from the first frames, and in joined files
+  it uses that of the first, then cuts the rest. `decode` undoes this for MP3, so
+  the padding at the end of an MP3 (less than 0.1 s) is kept too.
+- Lost audio becomes silence, using the timestamps, so later audio keeps its time.
+  MP3 and bare AAC streams have no timestamps: there the damaged part is left out,
+  in a full load and in a range alike. At most five minutes are filled in, because
+  damaged timestamps can claim any gap.
+- Matroska and WebM also load, since `symphonia` includes them by default. Their
+  timestamps are rounded to milliseconds, so everything before a range is decoded.
 - MP3 delay is not corrected here. `symphonia` itself removes it when the file
   states it (LAME tag); otherwise the audio starts about 1 100 frames late.
 - HE-AAC and AAC with more than two channels are not supported by `symphonia` and
@@ -85,7 +101,11 @@ write WAV stems. This removes the need for FFmpeg.
   LGPL and is not part of the program. A small MP4 writer is in `tests/common`.
 - `flacenc` counts a short last block as the smallest one, which the format does
   not allow and `symphonia` then finds no audio. The fixture corrects the header.
-- Property tests ran once with 20 000 cases each, without a failure.
+- The review found lost audio in variable-bit-rate MP3 files, wrong ranges in
+  Matroska and shifted audio after damage. Now covered by
+  `a_wrong_length_in_an_mp3_does_not_cut_the_song`,
+  `ranges_in_matroska_equal_the_whole_file` and
+  `damage_does_not_move_what_comes_after_it`.
 - Eleven minutes load in at most 1.7 s (48 kHz WAV), 0.9 s (FLAC) and 1.4 s (MP3) in
   release mode.
 - Real recordings: 245.35 s and 269.48 s, -12 dB on average, identical when

@@ -90,9 +90,15 @@ pub fn flac(samples: &[f32], channels: usize, rate: u32) -> Vec<u8> {
 }
 
 pub fn mp3(samples: &[f32], rate: u32) -> Vec<u8> {
+    mp3_at(samples, rate, 192)
+}
+
+/// MP3 at a bit rate in kbit/s. The encoder states no length, so several of
+/// these joined together are one file with a variable bit rate.
+pub fn mp3_at(samples: &[f32], rate: u32, bitrate: u32) -> Vec<u8> {
     let config = Mp3EncoderConfig {
         sample_rate: rate,
-        bitrate: 192,
+        bitrate,
         channels: 2,
         stereo_mode: StereoMode::Stereo,
         copyright: false,
@@ -214,6 +220,87 @@ pub fn m4a(samples: &[f32], rate: u32, timescale: u32) -> Vec<u8> {
         atom(b"mdat", &packets.concat()),
     ]
     .concat()
+}
+
+/// 16-bit samples in a Matroska file, with a cluster and an index entry
+/// every two seconds, and timestamps in milliseconds.
+pub fn mka(samples: &[f32], rate: u32) -> Vec<u8> {
+    let track = [
+        element(&[0xd7], &[1]),
+        element(&[0x73, 0xc5], &[1]),
+        element(&[0x83], &[2]),
+        element(&[0x86], b"A_PCM/INT/LIT"),
+        element(
+            &[0xe1],
+            &[
+                element(&[0xb5], &f64::from(rate).to_be_bytes()),
+                element(&[0x9f], &[2]),
+                element(&[0x62, 0x64], &[16]),
+            ]
+            .concat(),
+        ),
+    ]
+    .concat();
+    let info = [
+        element(&[0x2a, 0xd7, 0xb1], &1_000_000u32.to_be_bytes()),
+        element(&[0x4d, 0x80], b"test"),
+        element(&[0x57, 0x41], b"test"),
+    ]
+    .concat();
+    let samples = to_i16(samples);
+    let packet = rate as usize / 50 * 2;
+    let clusters: Vec<Vec<u8>> = samples
+        .chunks(packet * 100)
+        .enumerate()
+        .map(|(index, cluster)| {
+            let mut body = element(&[0xe7], &(index as u32 * 2_000).to_be_bytes());
+            for (index, packet) in cluster.chunks(packet).enumerate() {
+                let mut block = vec![0x81];
+                block.extend((index as u16 * 20).to_be_bytes());
+                block.push(0x80);
+                block.extend(packet.iter().flat_map(|sample| sample.to_le_bytes()));
+                body.extend(element(&[0xa3], &block));
+            }
+            element(&[0x1f, 0x43, 0xb6, 0x75], &body)
+        })
+        .collect();
+    let head = [
+        element(&[0x15, 0x49, 0xa9, 0x66], &info),
+        element(&[0x16, 0x54, 0xae, 0x6b], &element(&[0xae], &track)),
+    ]
+    .concat();
+    let index = |first: usize| {
+        let points = (0..clusters.len()).map(|n| {
+            let offset = first + clusters[..n].iter().map(Vec::len).sum::<usize>();
+            let place = [
+                element(&[0xf7], &[1]),
+                element(&[0xf1], &(offset as u64).to_be_bytes()),
+                // The first block comes after the time of the cluster.
+                element(&[0xf0], &13u64.to_be_bytes()),
+            ]
+            .concat();
+            let time = element(&[0xb3], &(n as u32 * 2_000).to_be_bytes());
+            element(&[0xbb], &[time, element(&[0xb7], &place)].concat())
+        });
+        element(
+            &[0x1c, 0x53, 0xbb, 0x6b],
+            &points.collect::<Vec<_>>().concat(),
+        )
+    };
+    let first = head.len() + index(0).len();
+    let segment = [head, index(first), clusters.concat()].concat();
+    let header = element(&[0x42, 0x82], b"matroska");
+    [
+        element(&[0x1a, 0x45, 0xdf, 0xa3], &header),
+        element(&[0x18, 0x53, 0x80, 0x67], &segment),
+    ]
+    .concat()
+}
+
+/// An element of a Matroska file, with its length in eight bytes.
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    let length = (1u64 << 56 | body.len() as u64).to_be_bytes();
+    [id, &length, body].concat()
 }
 
 fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {

@@ -6,7 +6,7 @@ mod common;
 use std::ops::Range;
 use std::path::Path;
 
-use common::{aac, file, flac, m4a, mp3, ogg, song, wav, wav_f32};
+use common::{aac, file, flac, m4a, mka, mp3, mp3_at, ogg, song, wav, wav_f32};
 use mg_core::testsignal::sine;
 use mg_core::{AudioBuffer, SAMPLE_RATE};
 use mg_io::Error;
@@ -125,6 +125,18 @@ fn a_range_equals_the_same_part_of_the_whole_file() {
             let error = largest_difference(&part.samples, &expected.samples);
             assert!(error < 1e-4, "{name} {from}..{to}: {error}");
         }
+    }
+}
+
+#[test]
+fn ranges_in_matroska_equal_the_whole_file() {
+    // The index leads the reader past the wanted part, which it does not report.
+    let (_dir, path) = file("song.mka", &mka(&song(8.0), 44_100));
+    let whole = load(&path, None).unwrap();
+    assert_eq!(whole.frames(), 352_800);
+    for from in [0.5, 1.9, 2.5, 4.0, 5.3, 7.5] {
+        let part = load(&path, Some((from, from + 0.4))).unwrap();
+        assert_eq!(part, whole.slice(from, from + 0.4), "from {from}");
     }
 }
 
@@ -259,6 +271,69 @@ fn a_file_that_breaks_off_gives_what_there_is() {
         check_canonical(&audio);
         let seconds = audio.duration();
         assert!((2.5..7.0).contains(&seconds), "{name}: {seconds}");
+    }
+}
+
+#[test]
+fn a_wrong_length_in_an_mp3_does_not_cut_the_song() {
+    let samples = song(6.0);
+    let (loud, quiet) = samples.split_at(44_100);
+    // The length is guessed from the first frames, which are the largest.
+    let variable = [mp3_at(loud, 44_100, 320), mp3_at(quiet, 44_100, 64)].concat();
+    // The first of two joined files states only its own length.
+    let mut stated = mp3(&samples, 44_100);
+    let mut tag = stated[..626].to_vec();
+    tag[4..].fill(0);
+    tag[36..40].copy_from_slice(b"Info");
+    tag[40..48].copy_from_slice(&[0, 0, 0, 1, 0, 0, 0, 40]);
+    stated.splice(..0, tag);
+    for (name, bytes) in [("variable.mp3", variable), ("joined.mp3", stated)] {
+        let (_dir, path) = file(name, &bytes);
+        let whole = load(&path, None).unwrap();
+        check_canonical(&whole);
+        assert!(whole.duration() >= 5.9, "{name}: {}", whole.duration());
+        let level = whole.samples[whole.samples.len() - 40_000..][..20_000]
+            .iter()
+            .fold(0.0f32, |max, s| max.max(s.abs()));
+        assert!(level > 0.4, "{name}: the end is silent");
+        for from in [0.5, 2.0, 5.0] {
+            let part = load(&path, Some((from, from + 0.5))).unwrap();
+            let expected = whole.slice(from, from + 0.5);
+            assert_eq!(part.frames(), 22_050, "{name} from {from}");
+            let error = largest_difference(&part.samples, &expected.samples);
+            assert!(error < 1e-4, "{name} from {from}: {error}");
+        }
+    }
+}
+
+#[test]
+fn damage_does_not_move_what_comes_after_it() {
+    for (name, mut bytes, _) in all_formats(8.0) {
+        let (_dir, path) = file(name, &bytes);
+        let intact = load(&path, None).unwrap();
+        let third = bytes.len() / 3;
+        for (index, byte) in bytes[third..third + 3_000].iter_mut().enumerate() {
+            *byte = (index * index / 7 + index * 31) as u8;
+        }
+        let (_dir, path) = file(name, &bytes);
+        let whole = load(&path, None).unwrap();
+        check_canonical(&whole);
+        for from in [1.0, 2.0, 2.5, 3.0, 5.5, 6.0, 7.0] {
+            let part = load(&path, Some((from, from + 0.4))).unwrap();
+            let expected = whole.slice(from, from + 0.4);
+            assert_eq!(part.frames(), expected.frames(), "{name} from {from}");
+            let error = largest_difference(&part.samples, &expected.samples);
+            assert!(error < 1e-4, "{name} from {from}: {error}");
+        }
+        // Bare streams of packets do not say when a packet was due.
+        if name != "song.mp3" && name != "song.aac" {
+            assert_eq!(whole.frames(), intact.frames(), "{name}");
+            let error = largest_difference(
+                &whole.slice(6.5, 7.5).samples,
+                &intact.slice(6.5, 7.5).samples,
+            );
+            assert!(error < 1e-4, "{name}: {error}");
+        }
     }
 }
 

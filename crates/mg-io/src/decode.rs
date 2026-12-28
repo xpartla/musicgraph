@@ -5,14 +5,14 @@ use std::io::{ErrorKind, Read, Seek};
 use std::path::Path;
 
 use mg_core::{AudioBuffer, SAMPLE_RATE, Seconds};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_MP3;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as DecodeError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::packet::Packet;
-use symphonia::core::units::Timestamp;
+use symphonia::core::units::Duration;
 
 use crate::resample::{SUPPORTED_RATES, to_canonical};
 use crate::{Error, Result, downmix};
@@ -21,22 +21,29 @@ use crate::{Error, Result, downmix};
 /// filter sees the same surroundings as when the whole file is loaded.
 const MARGIN_FRAMES: u64 = 8_192;
 
-/// Fraction of a second decoded and thrown away after a seek. The first packets
-/// after a jump depend on earlier ones in MP3, AAC and Vorbis.
+/// Fraction of a second decoded before the wanted part and thrown away. The first
+/// packets after a gap depend on earlier ones in MP3, AAC and Vorbis.
 const PREROLL_DIVISOR: u32 = 2;
+
+/// Most frames of silence put in place of lost audio, five minutes at 44.1 kHz.
+/// Damaged timestamps can claim gaps of any length.
+const MAX_SILENCE: u64 = 300 * 44_100;
 
 /// Loads an audio file, or a part of it, as 44.1 kHz stereo.
 ///
-/// Reads WAV, FLAC, MP3, Ogg Vorbis and AAC (as `.m4a` or `.aac`), recognised by
-/// content, not by name. Mono is copied to both sides and surround sound is
+/// Reads WAV, FLAC, MP3, Ogg Vorbis and AAC (as `.m4a` or `.aac`), also inside
+/// Matroska, recognised by content, not by name. Mono is copied to both sides and surround sound is
 /// mixed down.
 ///
 /// `range` is a start and an end in seconds, and time in the result counts from
 /// that start. An end beyond the file is cut to the file, so
 /// `(start, f64::INFINITY)` means "to the end"; a start before zero counts as
-/// zero. The samples are the ones the same part of a full load has.
+/// zero. The samples are the ones the same part of a full load has, except that
+/// the first packet after a damaged stretch can differ when the range starts
+/// less than half a second after it.
 ///
-/// Damaged stretches are skipped, and a file that breaks off gives the audio up
+/// Damaged stretches become silence where the format says how long they are, and
+/// are left out in MP3 and bare AAC, which do not. A file that breaks off gives the audio up
 /// to that point, except MP4, which is refused. The result is never empty: a
 /// file without audio is [`Error::NoAudio`] and a range without audio is
 /// [`Error::EmptyRange`].
@@ -55,9 +62,8 @@ pub fn load(path: &Path, range: Option<(Seconds, Seconds)>) -> Result<AudioBuffe
 /// Loads the audio between two times, neither of which is NaN.
 fn load_span(path: &Path, from: Seconds, to: Seconds) -> Result<AudioBuffer> {
     let empty_range = || Error::EmptyRange { from, to };
-    let source = Source::open(path)?;
+    let mut source = Source::open(path)?;
     let span = Span::around(from, to, source.rate);
-    let mut source = source.near(span.first)?;
     let samples = source.decode(span.first, span.last)?;
     if samples.is_empty() && span.first > 0 {
         return Err(empty_range());
@@ -111,16 +117,72 @@ impl Span {
     }
 }
 
-/// Where to jump before decoding from `first`, or nothing when that is so close
-/// to the start of the file that there is no point.
-fn seek_target(first: u64, rate: u32) -> Option<u64> {
-    first
-        .checked_sub(u64::from(rate / PREROLL_DIVISOR))
-        .filter(|&frame| frame > 0)
-}
-
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Finds the place of each packet, counted in frames from the first sound.
+#[derive(Debug, PartialEq)]
+struct Timeline {
+    /// Where the next packet belongs when nothing is lost.
+    position: u64,
+    /// Timestamp of frame zero. Unknown until something was decoded.
+    origin: Option<i64>,
+    /// Whether timestamps count frames. Otherwise they are rounded, and packets
+    /// are simply placed one after the other.
+    is_exact: bool,
+    /// Frames of silence that may still be filled in.
+    silence_left: u64,
+}
+
+impl Timeline {
+    fn new(track: &Track, rate: u32) -> Self {
+        Self {
+            position: 0,
+            origin: None,
+            is_exact: track
+                .time_base
+                .is_some_and(|base| (base.numer.get(), base.denom.get()) == (1, rate)),
+            silence_left: MAX_SILENCE,
+        }
+    }
+
+    /// Continues with another recording in the same file.
+    fn join(&mut self, next: Self) {
+        self.origin = None;
+        self.is_exact = next.is_exact;
+    }
+
+    /// Whether the place of a packet is known without decoding it.
+    fn is_known(&self) -> bool {
+        self.is_exact && self.origin.is_some()
+    }
+
+    /// First frame of a packet with this timestamp and length. A packet that
+    /// comes later than expected leaves a gap where audio was lost; one that
+    /// comes slightly earlier overlaps the one before. Any other jump means that
+    /// the timestamps started again, and the packet simply comes next.
+    fn start_of(&self, timestamp: i64, frames: u64) -> u64 {
+        let stated = match self.origin {
+            Some(origin) if self.is_exact => timestamp.saturating_sub(origin),
+            _ => return self.position,
+        };
+        let start = u64::try_from(stated).unwrap_or(0);
+        let is_repeated = start.saturating_add(frames) <= self.position;
+        let is_too_far = start.saturating_sub(self.position) > self.silence_left;
+        if is_repeated || is_too_far {
+            self.position
+        } else {
+            start
+        }
+    }
+
+    /// Records where a packet was put.
+    fn place(&mut self, timestamp: i64, start: u64, frames: u64) {
+        self.silence_left -= start.saturating_sub(self.position);
+        self.origin = Some(timestamp.saturating_sub_unsigned(start));
+        self.position = start.saturating_add(frames);
+    }
 }
 
 /// An open file with the decoder for its audio track.
@@ -131,9 +193,10 @@ struct Source<'a> {
     decoder: Box<dyn AudioDecoder>,
     /// Frames per second, before resampling.
     rate: u32,
-    /// Set after a seek, when the position must be read from the next packet.
-    /// Holds the timestamp from which frames are counted.
-    jumped_from: Option<i64>,
+    timeline: Timeline,
+    /// Packets decoded so far.
+    #[cfg(test)]
+    decoded: usize,
 }
 
 impl<'a> Source<'a> {
@@ -169,80 +232,32 @@ impl<'a> Source<'a> {
         Ok(Self {
             path,
             format,
+            timeline: Timeline::new(&track, rate),
             track,
             decoder,
             rate,
-            jumped_from: None,
-        })
-    }
-
-    /// Skips most of what comes before the frame `first`, when the format allows
-    /// it. Otherwise the source starts at the beginning.
-    fn near(mut self, first: u64) -> Result<Self> {
-        match seek_target(first, self.rate) {
-            None => Ok(self),
-            Some(frame) if self.seek(frame) => Ok(self),
-            // A failed seek leaves the reader anywhere.
-            Some(_) => Self::open(self.path),
-        }
-    }
-
-    /// Moves to the packet that holds `frame`, or an earlier one. Call this only
-    /// on a source that was just opened. When it returns false the source is no
-    /// longer usable.
-    fn seek(&mut self, frame: u64) -> bool {
-        let Some(origin) = self.first_sound() else {
-            return false;
-        };
-        let ticks = (frame as f64 / self.frames_per_tick()) as i64;
-        let to = SeekTo::Timestamp {
-            ts: Timestamp::new(origin.saturating_add(ticks)),
-            track_id: self.track.id,
-        };
-        self.decoder.reset();
-        self.jumped_from = Some(origin);
-        self.format.seek(SeekMode::Accurate, to).is_ok()
-    }
-
-    /// Timestamp of the first frame that decoding the whole file would give. It
-    /// is not zero in a recording cut from a longer stream, and what the file
-    /// states about its start and padding differs from format to format.
-    fn first_sound(&mut self) -> Option<i64> {
-        loop {
-            let packet = self.format.next_packet().ok()??;
-            if packet.track_id != self.track.id {
-                continue;
-            }
-            let Ok(audio) = self.decoder.decode(&packet) else {
-                continue;
-            };
-            if audio.is_empty() {
-                continue;
-            }
-            return Some(audible_from(&packet));
-        }
-    }
-
-    /// Length of a tick of the track's timestamps. One for most formats.
-    fn frames_per_tick(&self) -> f64 {
-        self.track.time_base.map_or(1.0, |base| {
-            f64::from(self.rate) * f64::from(base.numer.get()) / f64::from(base.denom.get())
+            #[cfg(test)]
+            decoded: 0,
         })
     }
 
     /// Decodes the frames from `first` up to but not including `last`, as far as
     /// they exist, as interleaved stereo.
+    ///
+    /// Reads every packet before `first` without decoding it. The seek functions
+    /// of the formats are faster, but some land after the frame asked for, and
+    /// none finds the same place as a full load once timestamps are damaged.
     fn decode(&mut self, first: u64, last: u64) -> Result<Vec<f32>> {
+        let preroll = u64::from(self.rate / PREROLL_DIVISOR);
         let mut out = Vec::new();
         let mut packet_samples = Vec::new();
-        let mut position = 0;
-        let mut decoded_any = false;
+        let mut has_skipped = false;
         let mut problem = None;
         loop {
-            if last.saturating_sub(position) == 0 {
+            if last.saturating_sub(self.timeline.position) == 0 {
                 break;
             }
-            let packet = match self.format.next_packet() {
+            let mut packet = match self.format.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => break,
                 Err(DecodeError::ResetRequired) => {
@@ -253,6 +268,7 @@ impl<'a> Source<'a> {
                         let reason = "the sample rate changes partway";
                         return Err(Error::unsupported(self.path, reason));
                     }
+                    self.timeline.join(Timeline::new(&self.track, rate));
                     continue;
                 }
                 Err(DecodeError::IoError(error)) if error.kind() != ErrorKind::UnexpectedEof => {
@@ -266,7 +282,26 @@ impl<'a> Source<'a> {
             if packet.track_id != self.track.id {
                 continue;
             }
-            let frames_per_tick = self.frames_per_tick();
+            // Timestamp of the first frame that is not encoder padding.
+            let timestamp = packet.pts.saturating_add(packet.trim_start).get();
+            if self.timeline.is_known() {
+                let frames = packet.dur.get();
+                let start = self.timeline.start_of(timestamp, frames);
+                if start.saturating_add(frames).saturating_add(preroll) < first {
+                    self.timeline.place(timestamp, start, frames);
+                    has_skipped = true;
+                    continue;
+                }
+            }
+            if has_skipped {
+                self.decoder.reset();
+                has_skipped = false;
+            }
+            if self.decoder.codec_params().codec == CODEC_ID_MP3 {
+                // The length of an MP3 file is often a guess, or that of the
+                // first of several joined files. What lies beyond it is audio.
+                packet.trim_end = Duration::ZERO;
+            }
             let audio = match self.decoder.decode(&packet) {
                 Ok(audio) => audio,
                 Err(error) => {
@@ -274,27 +309,32 @@ impl<'a> Source<'a> {
                     continue;
                 }
             };
+            #[cfg(test)]
+            {
+                self.decoded += 1;
+            }
             if audio.is_empty() {
                 continue;
             }
-            decoded_any = true;
-            if let Some(origin) = self.jumped_from.take() {
-                let ticks = audible_from(&packet).saturating_sub(origin);
-                position = (ticks as f64 * frames_per_tick).round() as u64;
-            }
+            let frames = audio.frames() as u64;
+            let expected = self.timeline.position;
+            let start = self.timeline.start_of(timestamp, frames);
+            self.timeline.place(timestamp, start, frames);
+
+            let gap = start.min(last).saturating_sub(expected.max(first));
+            out.resize(out.len() + 2 * gap as usize, 0.0);
             audio.copy_to_vec_interleaved(&mut packet_samples);
             let channels = audio.spec().channels();
-            let frames = audio.frames() as u64;
-            let from = first.saturating_sub(position).min(frames) as usize;
-            let to = last.saturating_sub(position).min(frames) as usize;
+            // An overlap with the packet before is left out.
+            let from = first.max(expected).saturating_sub(start).min(frames) as usize;
+            let to = last.saturating_sub(start).min(frames) as usize;
             // Empty when the packet lies before or after the wanted frames.
             let wanted = from * channels.count()..to * channels.count();
             if let Some(kept) = packet_samples.get(wanted) {
                 downmix::append_stereo(kept, channels, &mut out);
             }
-            position += frames;
         }
-        if let Some(error) = problem.filter(|_| !decoded_any) {
+        if let Some(error) = problem.filter(|_| self.timeline.origin.is_none()) {
             return Err(describe(self.path, error));
         }
         // Files with floating-point samples can hold anything.
@@ -303,11 +343,6 @@ impl<'a> Source<'a> {
         }
         Ok(out)
     }
-}
-
-/// Timestamp of the first frame of a packet that is not encoder padding.
-fn audible_from(packet: &Packet) -> i64 {
-    packet.pts.saturating_add(packet.trim_start).get()
 }
 
 fn open_track(
@@ -371,14 +406,6 @@ mod tests {
         assert_eq!(span(-1.0, 0.0, 44_100), (0, 8_192, 0));
     }
 
-    #[test]
-    fn jumps_only_when_there_is_something_to_skip() {
-        assert_eq!(seek_target(0, 44_100), None);
-        assert_eq!(seek_target(22_050, 44_100), None);
-        assert_eq!(seek_target(22_051, 44_100), Some(1));
-        assert_eq!(seek_target(100_000, 48_000), Some(76_000));
-    }
-
     fn wav_bytes(frames: usize) -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());
         let spec = hound::WavSpec {
@@ -396,41 +423,94 @@ mod tests {
     }
 
     #[test]
-    fn a_seek_skips_what_is_not_needed() {
-        let media = Box::new(Cursor::new(wav_bytes(200_000)));
-        let mut source = Source::from_media(Path::new("a.wav"), media).unwrap();
-        assert!(source.seek(150_000));
-        let packet = source.format.next_packet().unwrap().unwrap();
-        assert!((140_000..=150_000).contains(&packet.pts.get()));
-        assert!(!source.seek(1_000_000), "past the end");
-    }
-
-    #[test]
-    fn a_failed_seek_starts_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.wav");
-        std::fs::write(&path, wav_bytes(200_000)).unwrap();
-        let first_packet = |first| {
-            let mut source = Source::open(&path).unwrap().near(first).unwrap();
-            let packet = source.format.next_packet().unwrap().unwrap();
-            (packet.pts.get(), source.jumped_from)
+    fn only_the_wanted_part_is_decoded() {
+        let decoded = |first, last| {
+            let media = Box::new(Cursor::new(wav_bytes(200_000)));
+            let mut source = Source::from_media(Path::new("a.wav"), media).unwrap();
+            let samples = source.decode(first, last).unwrap();
+            (samples.len(), source.decoded)
         };
-        assert_eq!(first_packet(1_000), (0, None));
-        assert_eq!(first_packet(1_000_000), (0, None));
-        let (pts, origin) = first_packet(150_000);
-        assert!((120_000..=127_950).contains(&pts), "{pts}");
-        assert_eq!(origin, Some(0));
+        // Packets of 1 152 frames.
+        assert_eq!(decoded(0, u64::MAX), (400_000, 174));
+        assert_eq!(decoded(0, 1_000), (2_000, 1));
+        // The first packet, half a second before frame 150 000, and 1 000 frames.
+        assert_eq!(decoded(150_000, 151_000), (2_000, 1 + 21));
+        assert_eq!(decoded(1_000_000, 1_001_000), (0, 1));
+    }
+
+    fn timeline() -> Timeline {
+        Timeline {
+            position: 1_000,
+            origin: Some(500),
+            is_exact: true,
+            silence_left: 300,
+        }
     }
 
     #[test]
-    fn ticks_are_converted_to_frames() {
-        let media = Box::new(Cursor::new(wav_bytes(100)));
-        let mut source = Source::from_media(Path::new("a.wav"), media).unwrap();
-        assert_eq!(source.frames_per_tick(), 1.0);
-        source.track.time_base = TimeBase::try_new(3, 22_050);
-        assert_eq!(source.frames_per_tick(), 6.0);
-        source.track.time_base = None;
-        assert_eq!(source.frames_per_tick(), 1.0);
+    fn packets_go_where_their_timestamp_says() {
+        let line = timeline();
+        assert_eq!(line.start_of(1_500, 100), 1_000);
+        // Up to 300 frames may be missing.
+        assert_eq!(line.start_of(1_800, 100), 1_300);
+        assert_eq!(line.start_of(1_801, 100), 1_000);
+        // An overlap is kept, a repetition is not.
+        assert_eq!(line.start_of(1_401, 100), 901);
+        assert_eq!(line.start_of(1_400, 100), 1_000);
+        assert_eq!(line.start_of(i64::MIN, 100), 1_000);
+        assert_eq!(line.start_of(i64::MAX, u64::MAX), 1_000);
+    }
+
+    #[test]
+    fn placing_a_packet_moves_the_timeline() {
+        let mut line = timeline();
+        line.place(1_700, 1_200, 100);
+        let expected = Timeline {
+            position: 1_300,
+            silence_left: 100,
+            ..timeline()
+        };
+        assert_eq!(line, expected);
+        // The timestamps start again.
+        line.place(0, 1_300, 50);
+        assert_eq!((line.position, line.origin), (1_350, Some(-1_300)));
+        assert_eq!(line.start_of(50, 50), 1_350);
+    }
+
+    #[test]
+    fn rounded_or_unknown_timestamps_are_not_used() {
+        assert!(timeline().is_known());
+        let mut line = timeline();
+        line.is_exact = false;
+        assert!(!line.is_known());
+        assert_eq!(line.start_of(1_600, 100), 1_000);
+        let mut line = timeline();
+        line.origin = None;
+        assert!(!line.is_known());
+        assert_eq!(line.start_of(1_600, 100), 1_000);
+    }
+
+    #[test]
+    fn timestamps_are_exact_when_they_count_frames() {
+        let mut track = Track::new(0);
+        let mut is_exact = |base| {
+            track.time_base = base;
+            Timeline::new(&track, 48_000).is_exact
+        };
+        assert!(is_exact(TimeBase::try_new(1, 48_000)));
+        assert!(!is_exact(TimeBase::try_new(1, 1_000)));
+        assert!(!is_exact(TimeBase::try_new(2, 48_000)));
+        assert!(!is_exact(None));
+    }
+
+    #[test]
+    fn a_joined_recording_continues() {
+        let mut line = timeline();
+        let mut next = timeline();
+        (next.position, next.is_exact) = (0, false);
+        line.join(next);
+        assert_eq!((line.position, line.origin), (1_000, None));
+        assert_eq!((line.is_exact, line.silence_left), (false, 300));
     }
 
     /// A disk with a bad spot in the middle.
