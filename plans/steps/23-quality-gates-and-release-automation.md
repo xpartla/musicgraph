@@ -247,3 +247,9 @@ sets them:
 
 **Changes outside "Owns"**: the `scripts` target in `Makefile` runs every script
 test, and `main.rs` in `musicgraph` got the stub marker in a comment.
+
+**Fixed later**
+
+- `disk.sh` stopped before the total, with the exit code that means "over
+  budget", when a file or folder was deleted while it was being measured.
+  `disk-test.sh` covers this and both budgets.

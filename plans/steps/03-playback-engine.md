@@ -1,6 +1,6 @@
 # Step 03 — Playback engine
 
-Status: todo
+Status: done
 Wave: 1 · Depends on: 01, 23 · Parallel with: 02, 04, 06, 07, 22
 Owns: `crates/mg-playback/`
 
@@ -64,4 +64,66 @@ All with `NullBackend`:
 
 ## Decisions
 
-(fill in)
+**Using it** (steps 08, 14, 18, 19)
+
+- `NullBackend` is a handle: keep a clone and give the other to `Engine::new`.
+  `advance` and `take_captured` are called on the clone.
+- `Engine::new` returns an error when no device can be opened; build another
+  engine on `NullBackend` then. If the device fails later, `take_error()` says so
+  once and the clock stands still. Poll it, build a new engine, seek to the last
+  position.
+- All methods take `&self`. Tracks are named by `StemId`; unknown ids are ignored,
+  except by `replace_audio` and `restore_audio`, which return an error.
+- Everything must be at 44.1 kHz; anything else is refused. Mono, such as
+  resynthesised audio, plays on both sides. Output is always stereo.
+- `play()` at the end pauses again at once; seek first.
+- **Relative seeks with an offset.** `position()` has the user offset taken off and
+  `seek` does not add it back. For "5 s forward" seek to
+  `position() + offset + 5`, or every key press loses the offset.
+
+**Behaviour the plan left open**
+
+- Every change is a 5 ms (220 frame) crossfade between the old and the new sound,
+  so a seek or a pause moves the playhead exactly at once. The sound also fades in
+  on `play()` and out over the last 5 ms before the end, because a `--from/--to`
+  range can start and stop mid-song. Compare samples outside those ramps.
+- A gain other than 1 also switches from the original mix to the sum of tracks;
+  otherwise it would have no effect. Gains are limited to 0 to 16.
+- Any solo leaves the mix for the soloed tracks.
+- The stream keeps running, silent, while paused. The clock runs on for one device
+  latency after a pause, until what was sent has been heard, and holds at a seek
+  target for as long. It never steps back except by a seek.
+- `position()` moves in steps of one device block, 46 ms.
+
+**Real-time safety**: `tests/no_alloc.rs` aborts, in debug and release builds, if
+the callback allocates or frees; removing the list that keeps replaced buffers alive makes it fail. One
+exception: `arc-swap` allocates once per thread, in the first callback, which is
+normally silent.
+
+**Found in review**: a replacement used more than once was never freed, because the
+list held it twice. `a_replacement_used_again_and_again_is_still_freed` covers it.
+
+**Found in review, device errors** (tests in `src/backend/tests.rs`). `take_error()`
+could call a working device dead. Each attempt to open a device now has its own
+error state, and a failed attempt no longer renders. An error that the device can
+recover from counts only if no block follows it within a second, measured from the
+error or from the start of the device, whichever is later.
+
+**Sound on WSL2.** `cpal` 0.18 has a native PulseAudio host. Backends are tried in
+this order: native PulseAudio, ALSA's `pulse` plugin, ALSA default. No
+`~/.asoundrc` is needed.
+
+- The native host fails while there is no `~/.config/pulse/cookie`: the client
+  sends an empty cookie and the server hangs up. That was the case on the
+  development machine. The ALSA plugin works then, and its library creates the
+  file, so later runs use the native host.
+- `tests/device.rs` (ignored; plays silence) passed on both routes. At blocks of
+  1024 frames WSLg dropped out, at 2048 it did not once the machine was quiet.
+- WSLg's reported latency is not steady: about 110 ms on the native route, but it
+  grew by up to 0.5 s in some runs, mostly on the ALSA route. The clock follows it.
+  Whether that matches what is heard needs a person.
+
+**Outside "Owns"**: one mutation exclusion with its reason in `mutants.toml`.
+
+**For the milestone review**: `cargo run -p mg-playback --example beep` plays a
+one-second tone. It was compiled but not run.

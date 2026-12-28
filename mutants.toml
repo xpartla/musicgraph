@@ -8,4 +8,5 @@
 #
 #   'src/audio.rs.*replace \* with /', # why no test can notice
 exclude_re = [
+  'replace system_hosts -> Vec<cpal::Host> with vec!\[Default::default\(\)\]', # the default host is ALSA, the only one in CI, so there the results are the same
 ]
