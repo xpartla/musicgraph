@@ -29,11 +29,7 @@ impl TimeAxis {
     /// finite; such an axis has no columns.
     pub fn span(&self) -> Seconds {
         let span = self.t1 - self.t0;
-        if span.is_finite() && span > 0.0 {
-            span
-        } else {
-            0.0
-        }
+        if span.is_finite() { span.max(0.0) } else { 0.0 }
     }
 
     /// The column that shows time `t`, or `None` when it is out of view.
