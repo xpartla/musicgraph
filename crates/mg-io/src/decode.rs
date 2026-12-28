@@ -436,6 +436,11 @@ mod tests {
         // The first packet, half a second before frame 150 000, and 1 000 frames.
         assert_eq!(decoded(150_000, 151_000), (2_000, 1 + 21));
         assert_eq!(decoded(1_000_000, 1_001_000), (0, 1));
+        // The second packet ends exactly half a second before the wanted frame,
+        // then one frame earlier than that.
+        let wanted = 2 * 1_152 + 22_050;
+        assert_eq!(decoded(wanted, wanted + 1), (2, 22));
+        assert_eq!(decoded(wanted + 1, wanted + 2), (2, 21));
     }
 
     fn timeline() -> Timeline {
