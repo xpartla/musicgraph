@@ -14,7 +14,12 @@ arithmetic."
 
 1. `overlays.rs`: a shared `TimeRuler` at the top with seconds, beat ticks and
    bar numbers from the `BeatGrid`; faint bar lines through every lane at Song
-   and Phrase zoom. With no beat grid, show seconds only.
+   and Phrase zoom. With no beat grid, show seconds only. At Phrase zoom all
+   of this scrolls with the lanes (PLAN.md section 6); which ticks are shown
+   depends on the window length, not on what is in view, or they would flicker.
+   `TimeRuler` thins beats and bars by the number in view, so draw that row in
+   `overlays.rs`. `TimeAxis::column` puts a time exactly at the right edge into
+   the last column; leave such ticks and hits out until they are in view.
 2. Chord strip: a one-row strip of chord labels above the guitar lane (and the
    other lane if it has chords), at Song and Phrase zoom. Labels with
    confidence below 0.3 are dimmed. A label is omitted when its segment is too
@@ -23,7 +28,9 @@ arithmetic."
    drums lane a row of hit dots under the envelope, coloured by kind.
 4. `phrase_drums.rs`: an `EventLaneWidget` with rows Kick, Snare, Hi-hat, and
    Other (dimmed). Grid lines at beats and at eighth or sixteenth subdivisions,
-   chosen so lines are at least three columns apart.
+   chosen so lines are at least three columns apart. The row names lie over
+   the left end of the lane and do not move its time axis, so the cursor is in
+   the same column as in the other lanes.
 5. Readouts at the cursor:
    - Global status: `118.4 BPM · bar 12 beat 3 · tₙ = t₀ + 60n/BPM`
    - Drums lane: the most recent hit, for example `snare · +14 ms late · strength 0.8`,
@@ -41,7 +48,7 @@ arithmetic."
   early reads `early`.
 - No beat grid: no bar lines, no deviation text, no panic.
 - Chord strip never overlaps neighbouring labels at the minimum terminal size.
-- Frame time under 8 ms on 200×50 in release.
+- Frame time under 8 ms on 200×50 in release, also while scrolling.
 
 ## End-to-end
 
@@ -60,8 +67,9 @@ stems passed through `--stems`:
 tmux run (session `mg-17`): a 30-second range of each recording in the assets
 folder, Song and Phrase zoom. Check that the tempo is plausible for the track,
 bar lines are evenly spaced, drum dots sit under the envelope's peaks, and the
-chord strip is readable. Say in your report if the grid looks half or double
-the felt tempo.
+chord strip is readable. Capture Phrase zoom during playback too: bar lines,
+dots and chords move with the envelopes. Say in your report if the grid looks
+half or double the felt tempo.
 
 ## Notes
 
