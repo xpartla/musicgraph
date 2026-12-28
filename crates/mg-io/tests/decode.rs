@@ -337,6 +337,49 @@ fn damage_does_not_move_what_comes_after_it() {
     }
 }
 
+/// The memory a gap takes must follow from its length in seconds, also when a
+/// low sample rate makes that few frames.
+#[test]
+fn a_gap_of_more_than_five_minutes_is_not_filled_in() {
+    // The timestamps of a Matroska file at 1 kHz count frames.
+    let bytes = mka(&song(4.0)[..8_000], 1_000);
+    let time_of = |ms: u32| [&[0xe7, 1, 0, 0, 0, 0, 0, 0, 4][..], &ms.to_be_bytes()].concat();
+    let second = time_of(2_000);
+    let place = bytes
+        .windows(second.len())
+        .position(|part| part == second)
+        .unwrap();
+    for (gap_s, is_filled) in [(299, true), (301, false), (13_000, false)] {
+        let mut bytes = bytes.clone();
+        bytes[place..place + second.len()].copy_from_slice(&time_of(2_000 + gap_s * 1_000));
+        let (_dir, path) = file("gap.mka", &bytes);
+        // Only a short range, so that the gap itself needs no memory here.
+        let range = load(&path, Some((200.0, 201.0))).map(|audio| audio.frames());
+        assert_eq!(range.is_ok(), is_filled, "{gap_s} s: {range:?}");
+        let end = if is_filled { f64::from(gap_s) } else { 0.0 };
+        let audio = load(&path, Some((end + 3.0, end + 10.0))).unwrap();
+        assert_eq!(audio.frames(), 44_100, "{gap_s} s");
+        assert!(audio.samples.iter().any(|s| s.abs() > 0.1), "{gap_s} s");
+    }
+}
+
+/// Packets in a Matroska file need not state their length. Those skipped on the
+/// way to a range must not count as lost audio.
+#[test]
+fn a_late_range_in_a_slow_matroska_file_is_intact() {
+    let samples = song(8.0);
+    let (_dir, matroska) = file("slow.mka", &mka(&samples, 1_000));
+    let (_dir, plain) = file("slow.wav", &wav(&samples, 2, 1_000));
+    // Later than the longest silence.
+    let range = Some((340.0, 341.0));
+    let (matroska, plain) = (
+        load(&matroska, range).unwrap(),
+        load(&plain, range).unwrap(),
+    );
+    assert_eq!(matroska.frames(), plain.frames());
+    assert!(largest_difference(&matroska.samples, &plain.samples) < 1e-4);
+}
+
 #[test]
 fn a_damaged_packet_does_not_end_the_song() {
     let mut bytes = mp3(&song(2.0), 44_100);
