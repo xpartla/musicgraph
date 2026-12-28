@@ -1,0 +1,109 @@
+name: Nightly
+
+# Slow checks of the whole of develop. Scheduled runs use the copy of this file
+# on the repository's default branch and always check develop. A manual run
+# checks the ref it is started on:
+#   gh workflow run nightly.yml --ref <branch>
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  # Changes to the nightly itself are tried out before they are merged.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - deny.toml
+      - mutants.toml
+      - scripts/check-merged-back.sh
+      - scripts/run-mutants.sh
+      - scripts/test-ignored.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  REF: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mutants:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Test every mutant
+        run: scripts/run-mutants.sh full ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  slow-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/test-ignored.sh
+
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check advisories sources
+
+  merged-back:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+      - run: scripts/check-merged-back.sh
+
+  report:
+    if: failure() && github.event_name != 'pull_request'
+    needs: [mutants, slow-tests, audit, merged-back]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: scripts/report-nightly.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$NEEDS"

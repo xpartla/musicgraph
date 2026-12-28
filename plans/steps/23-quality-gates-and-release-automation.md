@@ -1,6 +1,6 @@
 # Step 23 — Quality gates and release automation
 
-Status: todo
+Status: in progress
 Wave: 0 · Depends on: 01 · Parallel with: nothing (every later step is merged through this gate)
 Owns: `.github/` (all workflows and `release.yml`), `scripts/`, `deny.toml` or similar tool configuration at the repository root
 
