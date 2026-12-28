@@ -53,7 +53,7 @@ Harness tests in `crates/musicgraph/tests/e2e_19_polish.rs`:
 - `--ascii`: no Braille characters anywhere on screen.
 - Cold cache: the progress screen appears; `q` cancels with exit status 0;
   relaunching resumes and reaches the UI.
-- The halve-tempo key halves the number of bar numbers shown.
+- At Song zoom, the halve-tempo key halves the number of bar numbers shown.
 
 tmux run (session `mg-19`): follow the README's usage section word for word on
 a real recording from the assets folder. Anything in the README that does not
