@@ -110,6 +110,11 @@ pub trait Separator {
 }
 ```
 
+Added by step 01: `SeparateError` is a non-exhaustive enum with `ModelMissing { path }`,
+`Model(String)`, `InvalidInput(String)` and `Inference(String)`; `AudioBuffer::new`;
+`StemId::name` and `Display`, giving the lower-case name used in cache files;
+`Default` for `PitchTrack` and `BeatGrid`.
+
 Analysis entry points in `mg-analysis`. Step 01 creates them as stubs that
 return empty results, so the pipeline runs end to end from the first day and
 each analysis step only fills in a body:
