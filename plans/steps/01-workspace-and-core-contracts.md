@@ -25,6 +25,13 @@ quality gates and the release tooling.
    by every crate, starting at `0.0.0`. `#![forbid(unsafe_code)]` in every
    crate; a later step that truly needs `unsafe` relaxes it for one module and
    says why.
+   Build profiles chosen to keep `target/` small, since it is never cleaned
+   automatically and every checkout has its own: line-tables-only debug
+   information for workspace crates, none for dependencies, in the `dev` and
+   `test` profiles; no debug information and stripped symbols in `release`.
+   Measure `target/` after a full debug build plus test build plus release
+   build and record the size in "Decisions"; it must be under the 6 GB
+   per-checkout budget that `scripts/disk.sh` enforces.
 3. `mg-core`: implement every type and trait in PLAN.md section 4, with `serde`
    derives, doc comments and the `AudioBuffer` helpers. Add music helpers:
    `hz_to_midi`, `midi_to_hz`, `midi_to_name`, `cents_between`.
@@ -53,8 +60,8 @@ quality gates and the release tooling.
 7. A `justfile` or `Makefile` with `check` (fmt, clippy, test).
 8. Short root `README.md`: what the project is, how to build, pointer to `plans/`.
 9. Basic continuous integration: `.github/workflows/ci.yml`.
-   - Triggers: pull requests into `develop` or `main`; pushes to `develop` and
-     `main`; manual dispatch.
+   - Triggers: pull requests into `develop`, `release/**` or `main`; pushes to
+     those branches; manual dispatch.
    - Runner: Ubuntu 22.04, to match the development machine.
    - Job `checks`: check out; install `libasound2-dev` and `pkg-config`;
      stable Rust with rustfmt and clippy; a cargo build cache; then
@@ -63,8 +70,12 @@ quality gates and the release tooling.
      `cargo test --workspace`.
    - Job `branch-policy` (pull requests only), calling
      `scripts/check-branch-policy.sh`: into `develop` the source branch must
-     match `feature/*` or `bugfix/*`; into `main` it must be `develop`. Fail
-     with a message that states the rule.
+     match `feature/*`, `bugfix/*` or `release/*`; into `release/*` it must
+     match `bugfix/*`; into `main` it must match `release/*`. Fail with a
+     message that states the rule.
+   - `scripts/disk.sh` and `scripts/worktree.sh` already exist. Do not rewrite
+     them; adjust `disk.sh` only if your measured sizes show the budgets are
+     wrong, and say so.
    - Cancel superseded runs on the same branch; time limit 30 minutes.
    - Look up the current versions of the actions you use; do not write them
      from memory.
@@ -77,9 +88,14 @@ quality gates and the release tooling.
 - `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 - The CI workflow runs on your pull request into `develop` and both jobs are
   green; record the run link in "Decisions".
-- `scripts/check-branch-policy.sh` has tests for: `feature/x` into `develop`
-  passes, `bugfix/x` into `develop` passes, `step/x` into `develop` fails,
-  `develop` into `main` passes, `feature/x` into `main` fails.
+- `scripts/check-branch-policy.sh` has tests for: `feature/x`, `bugfix/x` and
+  `release/v0.1.0` into `develop` pass; `step/x` into `develop` fails;
+  `bugfix/x` into `release/v0.1.0` passes; `feature/x` into `release/v0.1.0`
+  fails; `release/v0.1.0` into `main` passes; `develop` into `main` fails;
+  `feature/x` into `main` fails.
+- `scripts/disk.sh` exits 0 after a full build of the workspace.
+- No commit, pull request text or code comment in this step carries any AI
+  attribution (PLAN.md section 7, rule 10).
 - Round-trip `serde_json` test for every analysis type.
 - Property test: `midi_to_hz` and `hz_to_midi` are inverses over the audible
   range; `AudioBuffer::slice` never returns more frames than requested.

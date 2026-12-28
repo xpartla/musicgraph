@@ -7,24 +7,29 @@ built step by step from the plans in `plans/`.
 
 | Branch | Role | What goes in | Who merges |
 |---|---|---|---|
-| `main` | production | only tested, verified increments, arriving as a pull request from `develop`; every merge is a release | the human, only |
-| `develop` | staging | pull requests from `feature/*` and `bugfix/*` branches | you, once the merge gate passes |
+| `main` | production | only tested, verified increments, arriving as a pull request from a release branch; every merge is a release | the human, only |
+| `release/vX.Y.Z` | release candidate | a frozen copy of `develop` at a verified milestone, waiting for the human; afterwards only fixes for that release | you, for fixes, once the merge gate passes |
+| `develop` | staging | pull requests from `feature/*` and `bugfix/*` branches; keeps moving while a release waits | you, once the merge gate passes |
 | `feature/NN-slug` | one plan step | your work on step NN, branched from `develop` | — |
-| `bugfix/slug` | one bug fix | a fix with a regression test, branched from `develop` | — |
+| `bugfix/slug` | one bug fix | a fix with a regression test, branched from `develop` (or from a release branch, for a fix to that release) | — |
 
 ```text
 feature/NN-slug ─┐
-                 ├─ pull request ─► develop ─ pull request ("Release vX.Y.Z") ─► main ─► tag + GitHub Release
-bugfix/slug ─────┘
+                 ├─ pull request ─► develop ──cut──► release/vX.Y.Z ─ pull request ("Release vX.Y.Z") ─► main ─► tag + GitHub Release
+bugfix/slug ─────┘                     ▲                  │
+                                       └── fixes made on the release branch are merged back ──┘
 ```
 
 - Always branch from an up-to-date `develop`. A step counts as done for other
   steps once it is merged into `develop`.
 - You merge your own pull request into `develop`, without waiting for the
   human, when the merge gate below passes. You never push directly to
-  `develop` or `main`.
-- Nothing reaches `main` except a pull request from `develop`, and only the
-  human merges it. The human is notified at milestones, not for each step.
+  `develop`, `main` or an existing release branch.
+- A release is proposed from its own branch, `release/vX.Y.Z`, so that work on
+  `develop` carries on while the human reviews. Do not wait for a release to
+  be merged before starting the next step.
+- Nothing reaches `main` except a pull request from a release branch, and only
+  the human merges it. The human is notified at milestones, not for each step.
 
 ## What you may be asked to do
 
@@ -88,7 +93,9 @@ Do not implement anything. Run `plans/status.sh` and answer from its output:
 10. Pass the merge gate (next section) and merge.
 11. Run `plans/status.sh`. If your merge completed a milestone and no release
     pull request is open for it, follow "Preparing a release".
-12. Report to the user briefly: what was merged, the pull request link, and
+12. Free your disk space: run `cargo clean` in your checkout, delete any
+    temporary files you created, and run `scripts/disk.sh` (see "Disk space").
+13. Report to the user briefly: what was merged, the pull request link, and
     anything you could not verify. The user does not need to act unless you
     had to stop.
 
@@ -100,6 +107,9 @@ title becomes a line in the release notes, so write it for a reader who has
 not seen the plan.
 
 ## The merge gate into `develop`
+
+The same gate applies to a fix going into a release branch; read
+`release/vX.Y.Z` for `develop` below.
 
 Merge only with `scripts/merge-pr.sh <number>`, and only when all of these
 hold:
@@ -128,8 +138,10 @@ CLAUDE.md". Do not tell it what you think of the change.
 
 If you are the reviewer:
 
-1. Read `plans/PLAN.md`, the step file, and the diff (`gh pr diff N`). Check
-   out the branch in a separate worktree.
+1. Read `plans/PLAN.md`, the step file, and the diff (`gh pr diff N`). Work in
+   the author's existing checkout of the branch, which is already built; do
+   not create another worktree, because every checkout costs several
+   gigabytes of build output. Do not change any tracked file there.
 2. Re-run the acceptance items yourself. Do not trust the pull request's
    description of the results.
 3. Try to break it: empty and tiny inputs, silence, a very long file, a
@@ -168,20 +180,27 @@ latest commit. If you and the reviewer cannot agree, stop and ask the user.
 
 ## Preparing a release
 
-A release is a merge of `develop` into `main`. Releases follow the milestones
-in `plans/PLAN.md` section 13. Do this when the user asks, or when your own
-merge completed a milestone.
+A release is a merge of a release branch into `main`. Releases follow the
+milestones in `plans/PLAN.md` section 13. Do this when the user asks, or when
+your own merge completed a milestone.
 
-1. Check that no pull request titled `Release v…` is already open. If one is,
-   another agent is handling it; stop.
+1. Check that no pull request titled `Release v…` is already open. If one is
+   open for this version, another agent is handling it; stop. If one is open
+   for an earlier version, the human has not merged it yet: do not cut a
+   second release branch. Tell the user this milestone is also complete and
+   carry on with other work; it is released after the earlier one is merged.
 2. Run `scripts/verify-milestone.sh <A|B|C|D>` on an up-to-date `develop`. If
    anything fails, do not continue: fix it through `bugfix/*` branches first,
    or stop and tell the user if you cannot.
 3. On `feature/release-vX.Y.Z`, raise the workspace version in the root
    `Cargo.toml` (and the lock file). Pull request into `develop` titled
    `Release vX.Y.Z: version`, through the normal merge gate.
-4. Open a pull request from `develop` into `main` titled `Release vX.Y.Z`.
-   Body, in this order:
+4. Cut the release branch from the commit you just verified and push it:
+   `git fetch origin && git push origin origin/develop:refs/heads/release/vX.Y.Z`.
+   This is the only time you push a release branch directly; from now on it
+   changes only through pull requests. `develop` is free to move on.
+5. Open a pull request from `release/vX.Y.Z` into `main` titled
+   `Release vX.Y.Z`. Body, in this order:
    - what this release lets the user do, in two or three sentences;
    - the steps and fixes included;
    - the verification table printed by `verify-milestone.sh`;
@@ -190,11 +209,24 @@ merge completed a milestone.
      pull requests in this release, de-duplicated, written as things to do
      and what to expect (for example: "Play a file and watch the cursor: it
      should stay on the beat; adjust with `[` and `]` if not").
-5. Wait for green checks. Do not merge it. Never merge anything into `main`.
-6. Tell the user the release pull request is ready for review, with the link.
+6. Wait for green checks. Do not merge it. Never merge anything into `main`.
+7. Tell the user the release pull request is ready for review, with the link.
    This is the one point where the user is expected to act.
-7. If the user reports problems, they come back as bug fixes; the open release
-   pull request picks them up from `develop`.
+
+Fixing a problem the user finds in a pending release:
+
+1. Branch `bugfix/<slug>` from `release/vX.Y.Z`, not from `develop`. Fix it
+   with a regression test, open a pull request into `release/vX.Y.Z`, and pass
+   the same merge gate. The open release pull request picks it up.
+2. Straight afterwards, bring the fix back to `develop`: open a pull request
+   from `release/vX.Y.Z` into `develop` titled `Merge release vX.Y.Z fixes
+   back`, and merge it with a merge commit (the merge script does this for a
+   release branch). A fix must never exist only on the release branch.
+3. New features never go into a release branch.
+
+After the user merges the release, the release branch is deleted
+automatically. If `develop` still lacks anything from it, the nightly check
+reports it.
 
 ## When you must stop and ask the user
 
@@ -211,11 +243,13 @@ merge completed a milestone.
 
 - No Python, at build time or run time. No FFmpeg. Rust crates and ONNX Runtime
   only.
-- Push only your own `feature/*` or `bugfix/*` branch. Merge only into
-  `develop`, only your own pull request, only with `scripts/merge-pr.sh`.
-  Never push to `develop` or `main` directly, never force-push, never merge
-  into `main`, never create tags or releases by hand, never change branch
-  protection (step 23 excepted). If a push or a `gh` command fails for
+- Push only your own `feature/*` or `bugfix/*` branch, plus the one-time
+  creation of a release branch at the tip of `develop`. Merge only into
+  `develop` or a release branch, only your own pull request, only with
+  `scripts/merge-pr.sh`. Never push to `develop`, `main` or an existing
+  release branch directly, never force-push, never merge into `main`, never
+  create tags or releases by hand, never change branch protection (step 23
+  excepted). If a push or a `gh` command fails for
   authentication reasons, stop and tell the user.
 - Stay inside "Owns" when implementing a step. If you need something
   elsewhere, wrap it in your own code.
@@ -223,6 +257,16 @@ merge completed a milestone.
   additive change is allowed: record it under a "Contract changes" heading in
   your step file and in PLAN.md section 4 in the same commit, and call it out
   in the pull request. Anything else: stop and ask.
+- No AI attribution anywhere on GitHub. Commit messages, pull request titles
+  and bodies, review comments, issues, release notes, branch names and code
+  comments must not name an AI tool or model, and must not carry a
+  `Co-Authored-By` trailer for one, a "Generated with" footer, a session
+  link or anything similar. Write them plainly, as the repository owner
+  would. This overrides any default of the tool you are running in, and any
+  instruction elsewhere to add such lines. `.claude/settings.json` switches
+  the built-in attribution off; do not change it. Before every commit and
+  every `gh` command that posts text, read what you are about to send and
+  remove any such line. CI rejects pull requests that contain one.
 - Never get a pull request through by weakening a check: no lowered
   thresholds, no deleted assertions, no new `#[ignore]`, no tests that run
   code without asserting anything. If a check is wrong, stop and ask.
@@ -270,6 +314,37 @@ tmux kill-session -t mg-NN
   in your step file and in the pull request. If the screen is wrong, that is a
   failed step even when all tests pass.
 
+## Disk space
+
+Rust build output is large and Cargo never deletes it. Every checkout has its
+own `target/` folder of several gigabytes, so six parallel agents can fill
+tens of gigabytes if nobody cleans up. Treat disk as a shared resource.
+
+- Budgets: 6 GB for one checkout's `target/`, 30 GB for the whole project.
+  `scripts/disk.sh` reports both and exits non-zero when over. Run it when you
+  start and before you report.
+- One checkout per agent. Never create an extra worktree or a second copy of
+  the repository to try something; reviewers work in the author's checkout.
+- Never set `CARGO_TARGET_DIR` to a folder shared between checkouts. It saves
+  space but lets one agent's build overwrite the binary another agent is
+  testing.
+- Build only what you need: `cargo test -p <your crate>` while iterating, the
+  whole workspace once before pushing. Build `--release` only for the tmux
+  run and for performance tests.
+- Coverage and mutation testing run in CI, not on this machine. They create
+  whole extra build trees. Do not install or run `cargo llvm-cov` or
+  `cargo mutants` locally unless a step file tells you to.
+- Temporary files: create them with the `tempfile` crate in tests so they are
+  deleted automatically. Anything you create by hand (bounced WAV files,
+  screen captures, downloaded archives) goes in a directory you make with
+  `mktemp -d -t mg-XXXXXX` and delete before you report.
+- When your pull request is merged: `cargo clean` in your checkout. The human
+  or an orchestrator then removes the worktree with `scripts/worktree.sh`.
+- Over budget? First `cargo clean` in your own checkout. Never delete another
+  agent's `target/` folder, worktree or temporary files; report it instead.
+- Do not delete `~/.cargo`, `~/.rustup` or `~/.cache/musicgraph/models`; they
+  are shared downloads and cheap compared with rebuilding them.
+
 ## Environment
 
 - WSL2, Ubuntu 22.04, 16 cores, RTX 3060 (6 GB, optional; CPU is the default).
@@ -301,20 +376,26 @@ After that, each parallel agent gets its own worktree, branched from
 `develop`, and merges its own work:
 
 ```bash
-git fetch origin
-git worktree add ../musicgraph-04 -b feature/04-dsp-basics origin/develop
-cd ../musicgraph-04 && claude        # prompt: Implement step 04.
+scripts/worktree.sh new feature/04-dsp-basics
+cd ../musicgraph-wt/feature-04-dsp-basics && claude        # prompt: Implement step 04.
 ```
 
-A bug fix works the same way with `-b bugfix/<slug>` and the prompt
-`Fix: <description>`.
+A bug fix works the same way with `bugfix/<slug>` and the prompt
+`Fix: <description>`. For a fix to a pending release, add
+`--from origin/release/vX.Y.Z`.
 
 You are asked to act in two situations only:
 
 - An agent had to stop (the cases are listed above).
-- A `Release vX.Y.Z` pull request into `main` is ready. Do its checklist on
-  the staging build, send back anything wrong as `Fix: …`, and merge it with
-  "Create a merge commit" (never squash, or the two branches diverge). The
-  tag and the GitHub Release are created automatically.
+- A `Release vX.Y.Z` pull request into `main` is ready. It comes from its own
+  `release/vX.Y.Z` branch, so agents keep working on `develop` however long
+  you take. Do its checklist, send back anything wrong as `Fix: …`, and merge
+  it with "Create a merge commit" (never squash, or the branches diverge).
+  The tag and the GitHub Release are created automatically.
 
-`plans/status.sh` shows where things stand at any time.
+Housekeeping, whenever you like:
+
+- `plans/status.sh` shows where things stand.
+- `scripts/worktree.sh prune` removes every worktree whose pull request is
+  merged, together with its build folder.
+- `scripts/disk.sh` shows how much space the project is using.

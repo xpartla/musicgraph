@@ -210,6 +210,17 @@ CLI: `musicgraph <file> [--from 7:42] [--to 7:52] [--stems <dir>] [--no-audio]
    crate's current docs.
 9. No `unwrap` or `expect` on I/O, device or model paths. The terminal must be
    restored on panic.
+10. No AI attribution anywhere on GitHub. Commit messages, pull request titles
+    and bodies, review comments, issues, release notes, branch names and code
+    comments must not name an AI tool or model, and must not carry
+    `Co-Authored-By` trailers, "Generated with" footers or similar. Write
+    them as the repository owner would. This overrides any default of the
+    tool you are running in.
+11. Disk is a shared resource. Build output is several gigabytes per checkout
+    and is never cleaned automatically. Follow the "Disk space" section of
+    `CLAUDE.md`: one checkout per agent, no shared target folder, coverage and
+    mutation testing in CI only, `cargo clean` after your merge, and
+    `scripts/disk.sh` before you report.
 
 ## 8. Steps, waves and parallelism
 
@@ -337,9 +348,10 @@ Rules for layer 5:
 - `ci.yml` is created by step 01 and completed by step 23; other steps should
   not need to edit it. It runs on every pull request into `develop` or `main`
   and on every push to those two branches.
-- It enforces the branch rules of section 13: a pull request into `develop`
-  must come from `feature/*` or `bugfix/*`; a pull request into `main` must
-  come from `develop` and must raise the version.
+- It also runs on pull requests into, and pushes to, `release/*` branches.
+- It enforces the branch rules of section 13: which source branches may open
+  a pull request into `develop`, a release branch or `main`, and that a pull
+  request into `main` raises the version.
 - A single job named `gate` passes only when every other job passed. Branch
   protection requires `gate` on `develop` and `main`.
 - Tests that need the model, the network, a sound device or a real recording
@@ -409,20 +421,30 @@ Extra tests each step owes, beyond its own acceptance list:
 
 | Branch | Environment | Contents | How changes arrive |
 |---|---|---|---|
-| `main` | production | tested, verified increments only; every commit on it is a release | pull request from `develop`, merged by the human with a merge commit |
-| `develop` | staging | finished steps and fixes, integrated and checked together | pull requests from `feature/*` and `bugfix/*`, merged by agents once the merge gate passes |
+| `main` | production | tested, verified increments only; every commit on it is a release | pull request from a `release/*` branch, merged by the human with a merge commit |
+| `release/vX.Y.Z` | release candidate | `develop` frozen at a verified milestone; afterwards only fixes for that release | cut from `develop` by an agent; then `bugfix/*` pull requests through the merge gate |
+| `develop` | staging | finished steps and fixes, integrated and checked together; never frozen | pull requests from `feature/*` and `bugfix/*`, and fixes merged back from a release branch, merged by agents once the merge gate passes |
 | `feature/NN-slug` | work in progress | one plan step | branched from `develop` by an agent |
-| `bugfix/slug` | work in progress | one fix with a regression test | branched from `develop` by an agent |
+| `bugfix/slug` | work in progress | one fix with a regression test | branched from `develop`, or from a release branch for a fix to that release |
 
 ```text
 feature/NN-slug ─┐
-                 ├─ pull request ─► develop ─ "Release vX.Y.Z" pull request ─► main ─► tag vX.Y.Z + GitHub Release
-bugfix/slug ─────┘
+                 ├─ pull request ─► develop ──cut──► release/vX.Y.Z ─ "Release vX.Y.Z" pull request ─► main ─► tag vX.Y.Z + GitHub Release
+bugfix/slug ─────┘                     ▲                  │
+                                       └── release fixes merged back ──┘
 ```
 
 - A step is "done" for dependency purposes when it is merged into `develop`.
 - Agents merge their own pull requests into `develop` once the merge gate
   below passes. Nobody but the human merges into `main`.
+- The release branch exists so that `develop` never waits for the human. Once
+  it is cut, the next milestone's steps carry on at full speed.
+- Only one release is pending at a time. If the next milestone completes
+  while a release pull request is still open, no second release branch is
+  cut; the agent says so and the release follows once the first is merged.
+- Allowed pull requests, enforced by CI: into `develop` from `feature/*`,
+  `bugfix/*` or `release/*`; into `release/*` from `bugfix/*`; into `main`
+  from `release/*`. Everything else fails `branch-policy`.
 - Version bumps for a release use a branch named `feature/release-vX.Y.Z`.
 - Every push to `develop` produces a staging build: the packaged binary is
   attached to that CI run as an artifact named `musicgraph-staging`.
@@ -431,12 +453,18 @@ bugfix/slug ─────┘
 
 - Into `develop`: title `Step NN: <title>` with label `enhancement`, or
   `Fix: <what was wrong>` with label `bug`. Titles become the release notes.
-- Into `main`: title `Release vX.Y.Z`, from `develop` only.
-- Merge methods: squash for pull requests into `develop`; a merge commit for
-  the release pull request into `main`. Squashing a release would make `main`
-  and `develop` diverge.
+- Into `main`: title `Release vX.Y.Z`, from `release/vX.Y.Z` only.
+- Into a release branch: `Fix: <what was wrong>` with label `bug`.
+- From a release branch back into `develop`: `Merge release vX.Y.Z fixes back`.
+- Merge methods: squash for `feature/*` and `bugfix/*` pull requests; a merge
+  commit for anything whose source is a release branch (into `main` or back
+  into `develop`). Squashing those would make the branches diverge.
+- No pull request, commit, comment or release note carries any AI attribution
+  (rule 10 in section 7).
 
 ### The merge gate into `develop`
+
+The same gate applies to a fix going into a release branch.
 
 An agent merges its own pull request, with `scripts/merge-pr.sh`, only when
 all of these hold. The script checks the ones a script can check.
@@ -496,15 +524,20 @@ How a release happens:
    `bugfix/*` branch first; the release waits.
 3. A version pull request (`feature/release-vX.Y.Z`) raises the workspace
    version on `develop`, through the normal merge gate.
-4. A pull request from `develop` into `main`, titled `Release vX.Y.Z`, lists
-   what is included, the verification table, and the checklist of things only
-   a person can judge. CI checks that it comes from `develop`, that the
-   version is higher than on `main`, and that the tag does not exist. The
-   agent then tells the human it is ready. This is the notification.
-5. The human does the checklist on the staging build. Problems go back as
-   `Fix: …` requests; the fixes land on `develop` and the open release pull
-   request picks them up.
-6. The human merges it. The release workflow then runs on `main`: full checks,
+4. The agent cuts `release/vX.Y.Z` from that verified commit of `develop` and
+   pushes it. From this moment `develop` is free to move on.
+5. A pull request from `release/vX.Y.Z` into `main`, titled `Release vX.Y.Z`,
+   lists what is included, the verification table, and the checklist of
+   things only a person can judge. CI checks that it comes from a release
+   branch, that the version is higher than on `main`, and that the tag does
+   not exist. The agent then tells the human it is ready. This is the
+   notification.
+6. The human does the checklist, on the build attached to the release pull
+   request's CI run, whenever they get to it. Problems go back as `Fix: …`
+   requests. Each fix is made on a `bugfix/*` branch cut from the release
+   branch, merged into the release branch through the gate, and merged back
+   into `develop` straight away, so no fix lives only on the release branch.
+7. The human merges it. The release workflow then runs on `main`: full checks,
    release build, packaging, tag `vX.Y.Z`, and a GitHub Release with notes
    generated from the merged pull request titles, grouped into "New" and
    "Fixes".

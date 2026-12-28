@@ -34,9 +34,18 @@ for the milestone review instead of being forgotten.
    Give the job its own time limit and say in the summary what was tested.
 4. `package`: release build, then `scripts/package-release.sh`, so packaging
    is exercised on every pull request. On pushes to `develop`, upload the
-   result as a workflow artifact named `musicgraph-staging`.
-5. `release-check` (pull requests into `main` only): the workspace version is
-   higher than on `main`, is not `0.0.0`, and no tag `v<version>` exists.
+   result as a workflow artifact named `musicgraph-staging`; on pull requests
+   into `main`, upload it as `musicgraph-release-candidate`, which is the
+   build the human checks.
+5. `release-check` (pull requests into `main` only): the source is a
+   `release/*` branch whose name matches the workspace version; that version
+   is higher than on `main`, is not `0.0.0`, and no tag `v<version>` exists.
+5a. `no-attribution` (every pull request): fail if any commit message in the
+   pull request, or its title or body, carries AI attribution: a
+   `Co-Authored-By` trailer naming an AI tool or its no-reply address, a
+   "Generated with" footer, or a link to an AI coding tool. Keep the pattern
+   list in one script with tests, including a test that an ordinary
+   human co-author trailer is allowed.
 6. `gate`: a final job that depends on all the others and succeeds only if
    they all did. Branch protection requires this one job, so adding a job
    later does not need a settings change.
@@ -47,8 +56,11 @@ for the milestone review instead of being forgotten.
 
 8. On a schedule and on manual dispatch, against `develop`: full mutation
    testing of the library crates, the ignored tests that need no model and no
-   recordings, and a dependency audit. On failure, open (or update) a single
-   issue titled `Nightly failed` with the summary.
+   recordings, and a dependency audit. Also check that every open release
+   branch is fully contained in `develop` (no fix lives only on a release
+   branch). On failure, open (or update) a single issue titled
+   `Nightly failed` with the summary. The same workflow can be dispatched
+   against any ref; `verify-milestone.sh` uses that.
 
 ### Scripts
 
@@ -62,16 +74,25 @@ for the milestone review instead of being forgotten.
     it can never pass by testing nothing.
 11. `scripts/verify-milestone.sh <A|B|C|D>`: the pre-release gate, run on
     `develop` by the agent preparing a release. It runs, in order: the full
-    local check, `test-real.sh`, the model tests if the model is cached, the
-    ignored performance tests, and a full mutation run of the library crates.
-    It prints one pass/fail table and exits non-zero on any failure.
+    local check, `test-real.sh`, the model tests if the model is cached, and
+    the ignored performance tests. For the full mutation run it dispatches
+    the nightly workflow in CI against `develop` and waits for it, rather
+    than running it on this machine, where it would build whole extra copies
+    of the project. It finishes with `scripts/disk.sh`, prints one pass/fail
+    table and exits non-zero on any failure.
 12. `scripts/merge-pr.sh <number>`: the only way agents merge. It refuses
-    unless: the base is `develop`; the head is `feature/*` or `bugfix/*`; the
-    `gate` check is green on the latest commit; the branch contains the
-    current tip of `develop`; and the pull request carries an approving
-    `Independent review: pass` comment made after the latest commit. Then it
-    squash-merges, deletes the branch, waits for the CI run on `develop`, and
-    reports its result. It refuses outright for a base of `main`.
+    unless the pull request is one of the allowed kinds, the `gate` check is
+    green on the latest commit, the branch contains the current tip of its
+    base, and (except for a merge-back) the pull request carries an
+    `Independent review: pass` comment made after the latest commit.
+    - `feature/*` or `bugfix/*` into `develop`, or `bugfix/*` into
+      `release/*`: squash-merge and delete the branch.
+    - `release/*` into `develop` (merging release fixes back): merge commit,
+      and the release branch is kept.
+    - A base of `main`: refuse outright, whatever the source.
+    Afterwards it waits for the CI run on the base branch and reports its
+    result. The squash commit message is the pull request title and body
+    only, with nothing appended.
 
 ### Releases (PLAN.md section 13)
 
@@ -86,13 +107,15 @@ for the milestone review instead of being forgotten.
 
 ### Repository settings
 
-15. With `gh api`, protect both branches and record the exact settings in
+15. With `gh api`, protect the branches and record the exact settings in
     "Decisions":
     - `develop`: changes only through pull requests; the `gate` check
       required; branch must be up to date before merging; no force pushes;
       no deletion.
     - `main`: the same, plus linear-history off (release merges are merge
       commits).
+    - `release/*` (a pattern rule): creation allowed; afterwards changes only
+      through pull requests with the `gate` check; no force pushes.
     - Turn on "delete head branches on merge".
     Do not enforce these on administrators, so the owner can always recover.
     Apply the settings only after this step's own pull request is merged, or
@@ -110,7 +133,12 @@ for the milestone review instead of being forgotten.
   - an uncommitted snapshot change is caught by `snapshots`;
   - a pull request from a branch named `step/x` is caught by `branch-policy`.
 - `scripts/merge-pr.sh` has tests (against a fake `gh`) for each refusal
-  reason and for the success path.
+  reason and for each allowed kind of merge, including that a base of `main`
+  is always refused and that a release merge-back uses a merge commit.
+- `no-attribution` is shown failing on a throwaway pull request whose commit
+  carries an AI co-author trailer, and passing on one with a human co-author.
+- No commit, pull request text or comment made in this step carries any AI
+  attribution.
 - `scripts/test-real.sh` passes with the assets folder and fails with an
   empty directory.
 - `scripts/package-release.sh` produces an archive whose checksum verifies.
