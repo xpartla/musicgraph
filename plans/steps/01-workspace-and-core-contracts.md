@@ -160,6 +160,12 @@ quality gates and the release tooling.
 - **CI run:** https://github.com/xpartla/musicgraph/actions/runs/52274222536 (`checks`
   1m49s, `branch-policy` 6s, both green)
 
+- **Found by step 23: weak tests in `testsignal.rs`.** The first full mutation
+  run left 28 mutants alive, in `chirp`, `HarmonicTone`, `white_noise`,
+  `click_track`, `kick` and `snare`. For example, the exact noise sequence and
+  the shape of the kick can change unnoticed. Needs a `bugfix/` branch.
+  List: https://github.com/xpartla/musicgraph/actions/runs/52278057311
+
 ### Contract changes
 
 Additive only, also noted in PLAN.md section 4: the variants of
