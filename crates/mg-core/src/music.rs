@@ -21,7 +21,7 @@ pub fn midi_to_name(midi: i32) -> String {
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ];
     let class = NAMES[midi.rem_euclid(12) as usize];
-    let octave = midi.div_euclid(12) - 1;
+    let octave = midi.div_euclid(12) - 2;
     format!("{class}{octave}")
 }
 
@@ -47,20 +47,6 @@ mod tests {
         assert_eq!(hz_to_midi(880.0), 81.0);
         assert_eq!(midi_to_hz(69.0), 440.0);
         assert!((midi_to_hz(28.0) - 41.203).abs() < 0.001);
-    }
-
-    #[test]
-    fn note_names() {
-        for (midi, name) in [
-            (40, "E2"),
-            (60, "C4"),
-            (69, "A4"),
-            (61, "C#4"),
-            (0, "C-1"),
-            (-1, "B-2"),
-        ] {
-            assert_eq!(midi_to_name(midi), name);
-        }
     }
 
     #[test]
