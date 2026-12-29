@@ -8,6 +8,7 @@ mod config;
 mod help;
 mod lanes;
 mod resynth;
+mod separation;
 mod terminal;
 mod views;
 
@@ -21,12 +22,13 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use crossterm::event;
 use mg_core::AudioBuffer;
-use mg_project::{Cache, FakeSeparator, ProgressEvent, ProgressPrinter, ProjectData};
+use mg_project::{Cache, ProgressEvent, ProgressPrinter, ProjectData};
 use mg_project::{Request, StageId, StemSource};
 use mg_tui::ColorDepth;
 
 use app::{App, Audio, Transport};
 use cli::Cli;
+use separation::Model;
 
 /// Time between two frames, about 30 a second.
 const FRAME: Duration = Duration::from_millis(33);
@@ -68,6 +70,9 @@ fn describe(e: &anyhow::Error) -> String {
 /// Everything that can fail before the screen is taken over comes first, so
 /// that its message stays readable.
 fn run(cli: &Cli) -> Result<()> {
+    if cli.stems.is_none() {
+        separation::restart_to_free_memory();
+    }
     let audio = Arc::new(cli.load()?);
     ensure!(stdout().is_terminal(), "the output is not a terminal");
     cli.check_output()?;
@@ -95,42 +100,31 @@ fn run(cli: &Cli) -> Result<()> {
     result
 }
 
-/// Where the stems of a song come from. The one place that chooses a separator.
-fn stem_source(cli: &Cli) -> StemSource<'_> {
-    match &cli.stems {
-        Some(folder) => StemSource::Folder(folder),
-        None => StemSource::Model {
-            separator: &FakeSeparator,
-            id: FakeSeparator::MODEL_ID,
-        },
-    }
-}
-
 /// Separates and analyses the song, or finds the results in the cache. Shows how
 /// far it is while it works, and nothing if there is no work.
 fn analyse(cli: &Cli, mix: &Arc<AudioBuffer>) -> Result<ProjectData> {
+    let model = Model::new()?;
     let request = Request {
         source: &cli.file,
         range: cli.range(),
-        stems: stem_source(cli),
+        stems: match &cli.stems {
+            Some(folder) => StemSource::Folder(folder),
+            None => StemSource::Model {
+                separator: &model,
+                id: model.id(),
+            },
+        },
         mix: Some(Arc::clone(mix)),
     };
     let mut printer = ProgressPrinter::stderr();
     let columns = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
-    let mut waited = false;
     let outcome = Cache::from_env()?.run(&request, &mut |mut event| {
-        waited = true;
+        if event.stage == StageId::Separate && event.message.is_empty() {
+            event.message = model.note();
+        }
         fit(&mut event, columns);
         printer.show(&event);
     })?;
-    if waited && outcome.ran.is_empty() {
-        // Another run did the work, and the line that says so is out of date.
-        printer.show(&ProgressEvent {
-            stage: StageId::Decode,
-            fraction: 1.0,
-            message: "done by another run".to_owned(),
-        });
-    }
     for (stage, problem) in &outcome.failed {
         eprintln!("musicgraph: no {stage}: {problem}");
     }

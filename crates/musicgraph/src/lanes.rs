@@ -419,6 +419,8 @@ mod tests {
             full_scale(&lanes)
         };
         assert_eq!(scale(&[0.2, -0.8, 0.5]), 0.8 / HEADROOM);
+        // Separated stems can be louder than full scale.
+        assert_eq!(scale(&[0.2, -1.33]), 1.33 / HEADROOM);
         assert_eq!(scale(&[0.002]), 0.002 / HEADROOM);
         assert_eq!(scale(&[0.001, 0.0]), 1.0);
         assert_eq!(scale(&[]), 1.0);

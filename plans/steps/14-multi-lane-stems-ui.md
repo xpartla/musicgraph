@@ -220,49 +220,137 @@ render(frame: &mut Frame<'_>, ctx: &ViewCtx<'_>, ruler: Rect, lanes: &[Placed<'_
   at most 40 % of the frame time. It follows any clock that never runs backwards.
   A jump backwards without a seek is followed at once, which is what changing the
   offset (step 19) will look like.
-- `stem_source` in `main.rs` is the one place that chooses the separator.
-- If another run on the same song does the work, its waiting line ends with "done
-  by another run". Progress is cut to the width of a narrow terminal.
+- `separation.rs` is the one place that chooses the model. It shows the download
+  and "loading the model", for which the separator has no progress. A warm cache
+  touches neither the model nor its library.
+- The C library keeps much of the memory that a separation frees. Unless `--stems`
+  is given, the program therefore starts itself again right away in the same
+  process, with `MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` set to
+  131072. Values that the user has set stay. Process id, terminal, exit code and
+  Ctrl-C are not affected, because it replaces itself instead of starting a child.
+- Progress is cut to the width of a narrow terminal.
 - `Owns` leaves out `song.rs`, `phrase_pitched.rs`, `phrase_drums.rs`, `cycle.rs`
   and `overlays.rs`, but task 5 asks for their first version, so they changed too.
+  `separation.rs` is new.
 - README.md still describes v0.1.0. The release has to correct it.
 
 ### Measured (release build)
 
 - A frame of 200×50 with six lanes, at a new position each time: 1.3 ms (limit 8).
-- A second start of a 30 s range reaches the screen in about 0.2 s.
+- A second start reaches the screen in about 0.2 s for a 30 s range and 1.1 s for
+  a whole song.
+- Memory with the real model:
+
+  | Cold start | Peak | Held afterwards, also while playing |
+  |---|---|---|
+  | Let It Die, 1:00 to 1:30 | 1.04 GB | 182 MB |
+  | Aces High, 1:00 to 1:30 | 1.04 GB | 181 MB |
+  | Let It Die, all 245 s | 1.59 GB | 707 MB |
+
+  After a warm start the whole song takes 608 MB. Nearly all of that is the audio:
+  the mix and six stems as `f32` are 606 MB.
 
 ### Seen in tmux
 
-160×45, 30 s of each recording, `--no-audio`. The stems came from `FakeSeparator`,
-because step 06 was not on `develop` yet.
+160×45, `--no-audio`, both recordings from 1:00 to 1:30 and all of Let It Die, with
+stems from the real model.
 
-- Six lanes whose envelopes differ from each other, all with a body in a stronger
-  colour than the peaks (drums: 250,200,90 against 113,90,41).
-- Three captures 0.2 s apart in Phrase zoom show the same shapes further to the
-  left each time, single drum hits with gaps between them, and the cursor in the
-  same column. The drums lane of Let It Die, 0.4 s apart:
+- Several lanes that clearly differ from each other. In Phrase zoom the shapes move
+  to the left, the cursor stays in its column, and single drum hits stand apart.
+- The overview strip follows the song: low through the quiet first half of Let It
+  Die, then tall. It marks the window and the position, also at the end of the song,
+  and nothing is drawn beyond the end.
+- `h`: from 1:00, Let It Die hides bass, other and piano ("3 quiet lanes hidden, h
+  shows"), and the key brings them back. The whole song hides only the piano. Aces
+  High from 1:00 hides two.
+- All lanes share one scale, so in the quiet half of Let It Die the bars are one to
+  three rows tall. The loud half fills the lanes.
+- A drum hit in Aces High and one in the loud half of Let It Die stay visible above
+  the body, but closer together than in a sparse passage.
+- Song and Cycle zoom, seeks, and a second start without progress work.
+
+Aces High from 1:00, the left 100 columns:
 
 ```text
-       │0:02.0      │0:02.5      │0:03.0      │0:03.5       │0:04.0      │0:
+ Aces High (1998 Remastered Version).mp3  from 1:00.0  2 quiet lanes hidden, h shows
+ ▅▅▅▅▅▅▆▅▅▅▅▅▄▅▅▅▅▅▆▅▅▆▅▅▅▅▅▅▅▅▅▅▅▅▅▅▄▅▆▄▆▅▆▅▅▅▅▆▅▄▅▅▅▅▄▅▇▆▆▆▅▆▅▅▅▅▆▅▆▅▅▅▅▅▅▅▅▆▅▅▆▅▅▅▅▆▆▆▅▆▆▆▆▄▆▅▅▅▅
+                       │0:00.0      │0:00.5      │0:01.0      │0:01.5       │0:02.0      │0:02.5
+▌▸Vocals
 ▌
-▌      ⢀⣤⡄          ⢰⣆    ⢀⡀    ⢀⣴⡄    ⢀⡀    ⢀⣦⡀    ⢀     ⢠⣦     ⣀     ⢰⣦⡀
-▌⠶⠶⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⠾⣿⠶⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶
-▌      ⠉⠛⠃          ⠸⠟    ⠈⠁     ⠻⠃    ⠈⠁    ⠈⠿⠁    ⠉     ⠘⠛     ⠈     ⠸⠟⠁
- ▶ playing  0:03.7 / 0:30.0  Phrase 6 s
-
-         │0:02.5      │0:03.0      │0:03.5       │0:04.0      │0:04.5      │
 ▌
-▌        ⢰⣆    ⢀⡀    ⢀⣴⡄    ⢀⡀    ⢀⣦⡀    ⢀     ⢠⣦     ⣀     ⢰⣦⡀    ⣀     ⣰⣄
-▌⠶⠾⣿⠶⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⢾⣿⣷⠶⠶⠶⠶⣿⣿⣿
-▌        ⠸⠟    ⠈⠁     ⠻⠃    ⠈⠁    ⠈⠿⠁    ⠉     ⠘⠛     ⠈     ⠸⠟⠁    ⠉     ⠹⠏
- ▶ playing  0:04.1 / 0:30.0  Phrase 6 s
+▌                      ⣄⣠⣄⣤ ⣠⡆ ⣶⣧⡀⢠⡀ ⢀⣀⣀⣶⣀⣤   ⣄⢠⣴⣄⣤⣄⢀⡀ ⣤⣤⣀    ⢀⡀⢠⣴⣄⡀   ⣤⣼⣀⣤⣦⣴⣦  ⢀⢀⢀   ⢠⣿      ⢀
+▌                      ⣿⣿⣿⣿⣾⣿⣧⣠⣿⣿⣧⣼⣷⡀⣸⣿⣿⣿⣿⣿⣿⣤⣠⣿⣾⣿⣿⣿⣿⣾⣧⢀⣿⣿⣿⣷⣿⡄⢀⣼⣿⣿⣿⣿⣇ ⣴⣶⣿⣿⣿⣿⣿⣿⣿⣦⡀⣼⣿⣾⣧⡀⣸⣿⣿⣿⣶⣦⡀ ⢠⣿⣶⡀
+▌                      ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⢶⣿⣿⣿⣿⠶⠶⠶
+▌                      ⣿⣿⣿⣿⣿⣿⡿⠙⣿⣿⡿⢿⡟⠁⢹⣿⣿⣿⢿⣿⣿⠏⠹⣿⢿⣿⣿⣿⣿⣿⡿⠈⣿⣿⣿⡿⣿⠃⠈⢹⣿⣿⣿⠿⠏ ⠻⡟⣿⣿⣿⣿⣿⣿⣿⡿⠃⢿⢿⢿⠿⠁⠹⣿⣿⢿⠿⠿⠁ ⠘⣿⡿⠁
+▌                      ⠋⠙⠛⠿ ⠈⠃ ⠛⠉⠃⠈   ⠉⠁  ⠛   ⠋⠈⠻⠋⠻⡏⠈⠁ ⠉⠉⠉⠁    ⠁⠈      ⠋⠙⠋⠉⠁⠈⠁    ⠈   ⠉⠉⠈
+▌
+▌
+▌ Guitar
+▌
+▌
+▌                      ⡀       ⣀ ⣀⣤⣤⣄⣇⡀       ⢀⣤⣤   ⣀⣶⢀   ⢀⢀⣴⢠⣤   ⢀⣀⣀   ⡀  ⡀   ⢀⡀   ⢰   ⢀⣤⣀⣄⣄⢀⣀  ⣀⣀⣀
+▌                      ⣿⣷⣾⣿⣴⣿⣼⣶⣿⣷⣿⣿⣿⣿⣿⣿⣷⣿⣿⣷⣷⣷⣶⣾⣿⣿⣷⣾⣾⣿⣿⣿⣿⣾⣿⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣿⣷⣾⣿⣶⣶⣾⣿⣿⣤⣦⣿⣿⣿⣿⣶⣿⣿⣿⣿⣿⣾⣿⣿⣿⣿⣿⣿
+▌                      ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                      ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                      ⣿⣿⣿⣿⣿⣿⢿⣿⣿⢿⣿⣿⣿⣿⣿⣿⣿⢿⣿⣿⣿⡿⢿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⣿⣿⣿⡿⣿⢿⣿⣿⡿⡟⠿⣿⣿⣿⡿⠿⣿⡿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                      ⠏ ⠁⠈ ⠉⠈  ⠈⠈⠁  ⡇ ⠙ ⠉     ⡟⠉⠛⠉⠘⠛⠙⣿⠉ ⠁⠙⠃⠙⠁⠛ ⠘⠋⠈⠟⠉⠉⠉ ⠃⠙⠁   ⠙⠉⠁   ⠉⠈  ⠉⠁⠈⠋⠁⠙⠋⠉⠛⠉⠿⠋
+▌                                              ⠁
+▌
+▌ Bass
+▌
+▌
+▌
+▌                      ⣴⣶⣤⡀ ⢸⣶⣤⣤⣴⣶⣴⣶⣆⢀⣦⣤⣶⣤⣴⣶⣤⣤⣤⣰⣶⣦⣤⡀ ⣶⣦⣤⣤⣶⣶⣦⣤ ⢰⣶⣤⣴⣤⣤⣄⣤⣤⣤⣶⣶⣶⡀ ⢰⣶⣦⣤⣶⣤   ⢸⣶⣦⣴⣤⣴⡆⣠⣤⣼⣿⣶⣶⣶
+▌                      ⣿⣿⣿⣿⣿⢾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⢾⣿⣿⣿⣿⣿⣿⣿⡷⢾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                      ⠿⡿⠟⠁ ⢸⠿⠿⠿⣿⠿⠿⠿⠏⠈⠿⣿⡿⢿⣿⡿⣿⠿⠿⠹⠿⠿⠿  ⢿⠿⠿⠿⡿⠿⠿⠿⠁⠸⠿⠿⠿⠿⠛⠛⠿⠿⠟⢿⡿⠿⠃ ⢸⣿⠿⠿⣿⡿⠁  ⢸⣿⠿⠿⡿⠿⠃⠉⠛⠸⣿⣿⣿⣿
+▌                                                                                               ⠁
+▌
+▌
+▌ Drums
+▌                                                       ⣤                                   ⢀
+▌                              ⢰⡆           ⣰           ⣿     ⣤     ⢠⡀ ⢀        ⣠           ⢸⣷
+▌                      ⡄     ⡄ ⢸⣿    ⢠⣴     ⣿⡆ ⣶⡄    ⢀⣀ ⣿⡄    ⣿⣆⡀   ⢸⣇ ⢸⡆    ⢀⣤ ⣿⡆     ⣤    ⢸⣿     ⣀
+▌                      ⣿⣿⣤⣄⣀⡀⣿⣧⣼⣿⣷⣤⣄⡀⢸⣿⣷⣦⣀⡀ ⣿⣷⣦⣿⣿⣿⣤⣀ ⢸⣿⣴⣿⣿⣧⣀⢀ ⣿⣿⣷⣤⣀ ⢸⣿⣦⣾⣿⣤⣴⣆ ⢸⣿⣤⣿⣿⣄⣀⡀ ⢸⣿⣶⣴⣿⣶⣸⣿⣷⣦⣾⣶⣾⣿
+▌                      ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                      ⡿⣿⠋⠋⠉ ⣿⠿⢿⣿⡿⠏⠉⠁⢸⣿⠿⠟⠉  ⣿⣿⠋⣿⡿⡟⠿⠉ ⢸⡿⠛⣿⣿⠟⠋  ⣿⣿⡟⠛⠉⠁⢸⣿⠛⣿⣿⠏⠙⠋⠁⢸⡿⠛⣿⡿⠟⠉  ⢸⣿⠿⠟⣿⠛⢹⣿⡿⠻⠿⣿⠿⣿
+▌                      ⠁     ⠁ ⢸⣿⠁   ⠸⠇     ⣿⠃ ⠿        ⣿⠟    ⣿⠃    ⢸⡇ ⢻⠁    ⠘⠁ ⣿⠇     ⠁  ⠁ ⢸⡿     ⠉
+▌                              ⢸⡇           ⠻           ⣿     ⠈     ⢸⠁          ⠿           ⢸⠇
+▌                                                                                           ⠘
+ ▶ playing  0:01.1 / 0:30.0  Phrase 6 s
 ```
 
-- The overview strip marks the window with a lighter background, and the position
-  in white, also at the end of the song. Nothing is drawn beyond the end.
-- Song zoom shows the whole range. Cycle zoom opens the focused lane and reduces
-  the others to one row.
-- `h` changed nothing in these two ranges: no fake stem is quiet enough to be
-  hidden. The tests cover hidden lanes.
-- A second start with a warm cache shows no progress.
+The drums of Let It Die from 1:00, twice, 0.5 s apart:
+
+```text
+              │0:00.0      │0:00.5      │0:01.0      │0:01.5       │0:02.0      │0:02.5      │0:03.0      │0:03.5
+▌
+▌                                                                                                         ⡀
+▌                                                                               ⢸            ⢸            ⡇
+▌                                                                               ⢸⡀           ⢸            ⣇
+▌                                                                  ⢰⣿⡄          ⢸⣧           ⣼⡆          ⢠⣿⡆
+▌                                                                  ⢸⣿⣧    ⣀     ⢸⣿⡄   ⢸⡇     ⣿⣧⡀   ⢸⣦    ⢸⣿⣧    ⣾⡄
+▌             ⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⢾⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⣿⠶⠶⠶⢾⣿⡶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⣿⣿⠶⠶⠶⠶
+▌                                                                  ⢸⣿⡟    ⠉     ⢸⣿⠃   ⠘⠋    ⠈⣿⡿⠁   ⠸⠏    ⢸⣿⡏    ⣿⠃
+▌                                                                  ⢸⣿⠃          ⢸⡟           ⢹⠃          ⠘⣿⠃
+▌                                                                  ⠈⠁           ⢸⡇           ⢸            ⡇
+▌                                                                               ⢸⠇           ⠈            ⡇
+▌                                                                               ⠈
+▌
+ ▶ playing  0:01.5 / 0:30.0  Phrase 6 s                                                                space play  ←/→
+
+             │0:00.5      │0:01.0      │0:01.5       │0:02.0      │0:02.5      │0:03.0      │0:03.5       │0:04.0
+▌
+▌                                                                                           ⡀
+▌                                                                 ⢸            ⢸            ⡇           ⢠⡄           ⢠
+▌                                                                 ⢸⡀           ⢸            ⣇           ⢸⣇           ⢸
+▌                                                    ⢰⣿⡄          ⢸⣧           ⣼⡆          ⢠⣿⡆          ⢸⣿           ⢸
+▌                                                    ⢸⣿⣧    ⣀     ⢸⣿⡄   ⢸⡇     ⣿⣧⡀   ⢸⣦    ⢸⣿⣧    ⣾⡄    ⢸⣿⡄    ⣼⡀    ⢸
+▌⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⢾⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⣿⠶⠶⠶⢾⣿⡶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⣿⣿⠶⠶⠶⠶⢾⣿⣿⣿⠶⠶⠶⣿⣿⠶⠶⠶⠶⣿
+▌                                                    ⢸⣿⡟    ⠉     ⢸⣿⠃   ⠘⠋    ⠈⣿⡿⠁   ⠸⠏    ⢸⣿⡏    ⣿⠃    ⢸⣿⠇    ⢿⠃    ⢸
+▌                                                    ⢸⣿⠃          ⢸⡟           ⢹⠃          ⠘⣿⠃          ⢸⣿           ⢸
+▌                                                    ⠈⠁           ⢸⡇           ⢸            ⡇           ⢸⡇           ⢸
+▌                                                                 ⢸⠇           ⠈            ⡇           ⠈⠁           ⢸
+▌                                                                 ⠈                                                  ⠸
+▌
+ ▶ playing  0:02.0 / 0:30.0  Phrase 6 s                                                                space play  ←/→
+```

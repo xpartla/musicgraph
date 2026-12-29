@@ -340,6 +340,91 @@ fn a_folder_without_stems_gives_a_message() {
     }
 }
 
+/// Fails before it needs the network: there is a file where the folder of the
+/// model should be.
+#[test]
+fn a_model_that_cannot_be_stored_gives_a_message() {
+    let song = Song::new();
+    let cache = song.home.path().join("cache/musicgraph");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("models"), "").unwrap();
+    let path = song.path();
+    let config = SessionConfig {
+        cols: 200,
+        home: Some(song.home.path().into()),
+        ..SessionConfig::default()
+    };
+    let args = ["--no-audio".as_ref(), path.as_os_str()];
+    let mut session = Session::spawn(bin!("musicgraph"), args, config).unwrap();
+    let status = session.wait_for_exit(TIMEOUT).unwrap();
+    assert_eq!(status.exit_code(), 1);
+    let screen = session.screen();
+    let shown = screen.text();
+    assert!(shown.contains("separate  failed: "), "{shown}");
+    assert_eq!(shown.matches("musicgraph: ").count(), 1, "{shown}");
+    assert!(shown.contains("htdemucs_6s.onnx"), "{shown}");
+    assert!(!screen.is_alternate());
+}
+
+/// Starts the program on the song itself, with the model from the user's cache.
+/// The results go to the folder of the song.
+fn separate(song: &Song) -> Session {
+    let user = std::env::var_os("XDG_CACHE_HOME").map_or_else(
+        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache"),
+        PathBuf::from,
+    );
+    let cache = song.home.path().join("cache/musicgraph");
+    std::fs::create_dir_all(&cache).unwrap();
+    for folder in ["models", "runtime"] {
+        let link = cache.join(folder);
+        if !link.exists() {
+            std::os::unix::fs::symlink(user.join("musicgraph").join(folder), link).unwrap();
+        }
+    }
+    let config = SessionConfig {
+        home: Some(song.home.path().into()),
+        ..SessionConfig::default()
+    };
+    let path = song.path();
+    let args = ["--no-audio".as_ref(), path.as_os_str()];
+    Session::spawn(bin!("musicgraph"), args, config).unwrap()
+}
+
+/// Loads the model twice, one after the other.
+#[test]
+#[ignore = "needs the separation model and 2 GB of memory"]
+fn needs_model_a_song_is_separated_and_the_memory_given_back() {
+    const LONG: Duration = Duration::from_secs(200);
+    let song = Song::new();
+    let mut session = separate(&song);
+    session.wait_for_text("loading the model", LONG).unwrap();
+    session.send_text("\x03").unwrap();
+    assert!(!session.wait_for_exit(TIMEOUT).unwrap().success());
+    assert!(!session.screen().is_alternate());
+
+    let session = separate(&song);
+    // The model hears no voice in a sine wave, so that lane is hidden.
+    session.wait_for_text("▌ Drums", LONG).unwrap();
+    session.wait_for_text(HINTS, TIMEOUT).unwrap();
+    let status = format!("/proc/{}/status", session.process_id().unwrap());
+    let status = std::fs::read_to_string(status).unwrap();
+    let held = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+    let held: u64 = held
+        .unwrap()
+        .trim()
+        .trim_end_matches(" kB")
+        .parse()
+        .unwrap();
+    println!("{} MB held", held / 1024);
+    // Without the restart it is 500 MB and more.
+    assert!(held < 300 * 1024, "{} MB held", held / 1024);
+    quit(session);
+
+    let session = separate(&song);
+    session.wait_for_text(HINTS, TIMEOUT).unwrap();
+    quit(session);
+}
+
 /// Presses random keys for 20 seconds, `q` and Control-C excepted, while the
 /// terminal changes its width.
 fn survives_random_keys(cols: u16, rows: u16, seed: u32) {
