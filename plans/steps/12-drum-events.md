@@ -93,6 +93,18 @@ test with real drum stems. The `Drums` stage has version 2 (see the note below).
 
 **Measured:** ten minutes of audio in 2.0 to 2.2 s in release (limit 5 s).
 
+**Real recordings:** `scripts/test-real.sh` passes, with the drum stems of 1:00 to 1:20 of both.
+Hits in the 30 s that the limits were set with, run through the pipeline:
+
+| Recording | per second | kicks | snares | hi-hats | others |
+|---|---|---|---|---|---|
+| Let It Die, from 2:00 | 3.2 | 34 | 0 | 61 | 0 |
+| Aces High, from 0:20 | 6.9 | 97 | 62 | 43 | 4 |
+
+In "Aces High" the hits repeat bar after bar as kick, snare, kick, hi-hat. In "Let It Die" a
+bright sound with hardly anything below 300 Hz falls on every second beat, later on every
+beat; it is reported as a hi-hat. Whether it is one only a listener can say.
+
 No tmux run: this step has no "End-to-end" section, and nothing on the screen shows the
 hits before step 17.
 
