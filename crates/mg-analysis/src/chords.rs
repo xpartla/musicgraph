@@ -6,14 +6,25 @@
 
 use mg_core::{BeatGrid, ChordSegment, Seconds};
 use mg_dsp::chroma;
-use mg_dsp::semitone::{self, SemitoneConfig};
+use mg_dsp::semitone::{self, SemitoneConfig, SemitoneGram};
 
-/// E2 to C6: the notes that chords are played with, and few of the overtones
-/// above them.
+/// C0 to G9: everything from below what can be heard to 12.5 kHz. With fewer notes,
+/// one outside would leave traces at the edge that look like another note.
 const NOTES: SemitoneConfig = SemitoneConfig {
-    midi_lo: 40,
-    midi_hi: 84,
+    midi_lo: 12,
+    midi_hi: 127,
 };
+
+/// C6. Notes above it are mostly overtones, which do not belong to the chord. They
+/// count less, but one that sounds alone is still found.
+const HIGHEST_FULL: u8 = 84;
+
+/// What every semitone above [`HIGHEST_FULL`] takes away.
+const DAMPING_DB: f32 = 2.0;
+
+/// The least share of a block's power that has to be in [`NOTES`]. With less, the
+/// profile is made of traces of something else, such as a constant offset.
+const MIN_SHARE: f64 = 0.01;
 
 /// Length of a block where there are no beats.
 const BLOCK_S: Seconds = 0.25;
@@ -25,6 +36,9 @@ const SILENCE: f64 = 0.001;
 /// single note without overtones 0.58, a triad without overtones 1. Distorted
 /// guitars in a real mix are between 0.55 and 0.8.
 const NO_CHORD: f32 = 0.55;
+
+/// Similarity of a flat profile with every triad.
+const FLAT: f32 = 0.5;
 
 /// What a change of chord costs, in seconds times similarity: a chord that fits
 /// better by 0.1 has to last 0.4 s to be worth one change.
@@ -55,15 +69,21 @@ type Scores = [f32; NONE + 1];
 /// cannot get above about 0.33 for a chord. Only silence reaches 1.
 pub fn detect(mono: &[f32], sr: u32, beats: Option<&BeatGrid>) -> Vec<ChordSegment> {
     let rate = f64::from(sr.max(1));
-    let chroma = chroma::fold(&semitone::compute(mono, sr, &NOTES));
     if mono.is_empty() {
         return Vec::new();
     }
+    let mut gram = semitone::compute(mono, sr, &NOTES);
+    let powers: Vec<f64> = (0..gram.frames).map(|i| power(gram.frame(i))).collect();
+    damp(&mut gram);
+    let chroma = chroma::fold(&gram);
     let edges = edges(mono.len() as f64 / rate, beats);
     let blocks = edges.windows(2).map(|edge| {
         let (start, end) = (edge[0], edge[1]);
-        let frames = span(start, end, chroma.hop_s, &chroma.data);
-        let scores = scores(rms(span(start, end, 1.0 / rate, mono)), frames);
+        let level = rms(span(start, end, 1.0 / rate, mono));
+        let powers = span(start, end, gram.hop_s, &powers);
+        let share = powers.iter().sum::<f64>() / powers.len() as f64 / level.powi(2);
+        let profiles = span(start, end, chroma.hop_s, &chroma.data);
+        let scores = scores(level, share, profiles);
         (end - start, scores)
     });
     let blocks: Vec<_> = blocks.collect();
@@ -103,13 +123,29 @@ fn span<T>(start: Seconds, end: Seconds, step: Seconds, series: &[T]) -> &[T] {
     series.get(from..to).unwrap_or_default()
 }
 
+/// The power of all notes of a frame together, as the mean square of the samples.
+fn power(levels: &[f32]) -> f64 {
+    let squares = levels.iter().map(|db| 10.0_f64.powf(f64::from(*db) / 10.0));
+    squares.sum::<f64>() / 2.0
+}
+
+/// Makes the notes above [`HIGHEST_FULL`] quieter.
+fn damp(gram: &mut SemitoneGram) {
+    for frame in gram.data.chunks_mut(gram.bins) {
+        for (note, level) in (gram.midi_lo..).zip(frame) {
+            *level -= DAMPING_DB * f32::from(note.saturating_sub(HIGHEST_FULL));
+        }
+    }
+}
+
 fn rms(samples: &[f32]) -> f64 {
     let energy: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
     (energy / samples.len() as f64).sqrt()
 }
 
-/// Compares the average of some chroma frames with every triad.
-fn scores(rms: f64, frames: &[[f32; 12]]) -> Scores {
+/// Compares the average of some chroma frames with every triad. `share` is the part
+/// of the block's power that is in the notes.
+fn scores(rms: f64, share: f64, frames: &[[f32; 12]]) -> Scores {
     let mut scores = [0.0; NONE + 1];
     // A block with NaN in it counts as silent, too.
     let audible = rms >= SILENCE;
@@ -117,7 +153,10 @@ fn scores(rms: f64, frames: &[[f32; 12]]) -> Scores {
 
     let sums: [f32; 12] = std::array::from_fn(|note| frames.iter().map(|f| f[note]).sum());
     let size = sums.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if audible && size > 0.0 {
+    if audible && (share < MIN_SHARE || size == 0.0) {
+        // Whatever it is, it fits every chord equally badly.
+        scores[..NONE].fill(FLAT);
+    } else if audible {
         for (label, score) in scores[..NONE].iter_mut().enumerate() {
             let root = label % 12;
             let [third, fifth] = TRIADS[label / 12].map(|step| (root + step) % 12);
@@ -346,6 +385,17 @@ mod tests {
     }
 
     #[test]
+    fn other_sample_rates_work() {
+        let x = HarmonicTone::new(440.0, &STRING).render(1.0);
+        for rate in [0, 1, 8_000, 96_000] {
+            let found = detect(&x, rate, None);
+            assert_eq!(found[0].start, 0.0);
+            let end = found[found.len() - 1].end;
+            assert_eq!(end, x.len() as f64 / f64::from(rate.max(1)));
+        }
+    }
+
+    #[test]
     fn blocks_follow_the_beats_and_fill_the_rest() {
         assert_eq!(edges(1.0, None), [0.0, 0.25, 0.5, 0.75, 1.0]);
         assert_eq!(edges(0.6, Some(&grid(&[]))), [0.0, 0.25, 0.5, 0.6]);
@@ -379,7 +429,7 @@ mod tests {
         };
         // The three notes of D minor one after the other are D minor, too.
         let d_minor = [one_note(2), one_note(5), one_note(9)];
-        let loud = scores(SILENCE, &d_minor);
+        let loud = scores(SILENCE, 1.0, &d_minor);
         assert!((loud[14] - 1.0).abs() < 1e-6, "{loud:?}");
         // D, F and A# major share two notes with it, C major none.
         for label in [2, 5, 10] {
@@ -390,11 +440,33 @@ mod tests {
         let mut nothing = [0.0; NONE + 1];
         nothing[NONE] = 1.0;
         for quiet in [0.0, 0.99 * SILENCE, f64::NAN] {
-            assert_eq!(scores(quiet, &d_minor), nothing);
+            assert_eq!(scores(quiet, 1.0, &d_minor), nothing);
         }
-        // Loud, but none of the notes that count.
-        nothing[NONE] = NO_CHORD;
-        assert_eq!(scores(1.0, &[[0.0; 12]]), nothing);
+        // Loud, but with no notes, or only traces of them.
+        let mut unknown = [FLAT; NONE + 1];
+        unknown[NONE] = NO_CHORD;
+        assert_eq!(scores(1.0, 1.0, &[[0.0; 12]]), unknown);
+        assert_eq!(scores(1.0, 0.99 * MIN_SHARE, &d_minor), unknown);
+        assert_eq!(scores(1.0, MIN_SHARE, &d_minor), loud);
+    }
+
+    #[test]
+    fn high_notes_count_less() {
+        let mut gram = SemitoneGram {
+            hop_s: 0.5,
+            first_frame: 0,
+            midi_lo: 83,
+            bins: 4,
+            frames: 2,
+            data: vec![-10.0, -10.0, -10.0, -10.0, 0.0, -20.0, 0.0, -20.0],
+        };
+        // A sine of amplitude 1 has a mean square of a half.
+        assert!((power(gram.frame(1)) - 1.01).abs() < 1e-9);
+        damp(&mut gram);
+        assert_eq!(
+            gram.data,
+            [-10.0, -10.0, -12.0, -14.0, 0.0, -20.0, -2.0, -24.0]
+        );
     }
 
     /// Blocks in which one label has this score and the others none.
@@ -446,24 +518,74 @@ mod tests {
         assert_eq!(found[0].confidence, 0.0);
     }
 
+    /// A note alone is no chord, or one that contains it, and never a sure one.
+    fn assert_single_note(note: u8, cents: f32, amps: &[f32]) {
+        let f0 = f64::from(midi_to_hz(f32::from(note) + cents / 100.0));
+        for s in detect(&HarmonicTone::new(f0, amps).render(0.5), SR, None) {
+            assert!(s.confidence < 0.3, "{note}: {s:?}");
+            let label = (0..=NONE).find(|label| name(*label) == s.label).unwrap();
+            let steps = (usize::from(note) + 12 - label % 12) % 12;
+            let inside = |label: usize| steps == 0 || TRIADS[label / 12].contains(&steps);
+            assert!(label == NONE || inside(label), "{note}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn single_notes_of_all_heights_are_no_sure_chords() {
+        // From 20 Hz to 12.5 kHz.
+        for note in 16..=127 {
+            for amps in [&[0.3][..], &[0.3, 0.03, 0.02], &STRING] {
+                assert_single_note(note, 0.0, amps);
+            }
+            // A square wave has the fifth and the third, but no octaves.
+            let square = [0.3, 0.0, 0.1, 0.0, 0.06, 0.0, 0.04];
+            assert_single_note(note, 0.0, &square);
+        }
+    }
+
+    #[test]
+    fn sounds_that_are_no_notes_have_no_chord() {
+        let sounds = [
+            ("constant", vec![0.5; 2 * SR as usize]),
+            ("10 Hz", sine(10.0, 0.3, 2.0)),
+            ("14 kHz", sine(14_000.0, 0.3, 2.0)),
+            ("20 kHz", sine(20_000.0, 0.3, 2.0)),
+        ];
+        for (sound, x) in sounds {
+            let found = detect(&x, SR, None);
+            assert_eq!(labels(&found), ["N"], "{sound}");
+            assert!(found[0].confidence < 0.1, "{sound}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn low_chords_are_found() {
+        for root in 28..=52 {
+            for (minor, third) in [(0, 4), (12, 3)] {
+                let expected = name(usize::from(root) % 12 + minor);
+                let x = notes(&[root, root + third, root + 7], &STRING, 1.0);
+                assert_eq!(labels(&detect(&x, SR, None)), [expected], "{root}");
+            }
+        }
+        // The lowest power chord of a guitar in drop D.
+        let found = detect(&notes(&[38, 45], &STRING, 1.0), SR, None);
+        assert!(["D", "Dm"].contains(&found[0].label.as_str()), "{found:?}");
+        assert_eq!(found.len(), 1);
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         #[test]
         fn a_single_note_is_no_sure_chord(
-            note in 43u8..80,
-            second in 0.0f32..0.15,
-            third in 0.0f32..0.1,
-            fifth in 0.0f32..0.05,
+            note in 16u8..=127,
+            cents in -30.0f32..30.0,
+            overtones in prop::collection::vec(0.0f32..1.0, 0..8),
         ) {
-            let x = notes(&[note], &[0.2, second, third, 0.0, fifth], 1.0);
-            for s in detect(&x, SR, None) {
-                prop_assert!(s.confidence < 0.3, "{:?}", s);
-                let label = (0..=NONE).find(|label| name(*label) == s.label).unwrap();
-                let steps = (usize::from(note) + 12 - label % 12) % 12;
-                let inside = |label: usize| steps == 0 || TRIADS[label / 12].contains(&steps);
-                prop_assert!(label == NONE || inside(label), "{} is not in {:?}", note, s);
-            }
+            // As strong as in a sawtooth, or weaker.
+            let mut amps = vec![0.3];
+            amps.extend(overtones.iter().zip(2u8..).map(|(x, n)| 0.3 * x / f32::from(n)));
+            assert_single_note(note, cents, &amps);
         }
 
         #[test]
