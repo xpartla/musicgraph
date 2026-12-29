@@ -401,7 +401,9 @@ mod tests {
     #[test]
     fn the_deviation_from_a_split_beat() {
         // Eighths are 0.25 s apart in the first beat, and 0.375 s in the second.
-        let grid = grid(&[1.0, 1.5, 2.25]);
+        // All times are 0.1 s later than written, so that no beat is a multiple
+        // of its own length.
+        let grid = grid(&[1.1, 1.6, 2.35]);
         for (t, subdivisions, deviation) in [
             (1.0, 1, 0.0),
             (1.1875, 1, 0.1875),
@@ -415,7 +417,7 @@ mod tests {
             (2.6875, 2, 0.0625),
             (2.9375, 1, -0.0625),
         ] {
-            let found = subdivision_deviation(&grid, t, subdivisions).unwrap();
+            let found = subdivision_deviation(&grid, t + 0.1, subdivisions).unwrap();
             assert_near(found, deviation, 1e-9);
         }
         assert_eq!(subdivision_deviation(&grid, 1.0, 0), None);
