@@ -249,7 +249,7 @@ fn without_stems_the_run_fails_and_resumes_there() {
 fn dependants_stay_pending_until_they_ran() {
     let song = Song::new();
     song.run(&[]).unwrap();
-    let newer = (Beats, Change::Version(2));
+    let newer = (Beats, Change::Version(7));
     let source = song.dir.path().join("song.wav");
     let request = song.request(&source);
     let stages = changed(Stages::standard(request.stems), &[newer]);
