@@ -20,12 +20,22 @@ const PIECE: usize = 256 * HOP;
 /// Half the width of a Hann window's main lobe, in bins of `rate / window`.
 const LOBE: f64 = 2.0;
 
-/// Peaks this far below the strongest one (−100 dB) are rounding errors.
-const FLOOR: f32 = 1e-5;
+/// Peaks this far below the strongest sound (−100 dB) are rounding errors.
+const FLOOR: f64 = 1e-5;
 
 /// How far a side lobe may be above its calculated height, because it was
 /// measured as if it were a main lobe.
 const SIDE_LOBE_MARGIN: f64 = 1.4;
+
+/// Sound this close to 0 Hz, in bins of `rate / window`, may have no peak of its
+/// own. Its side lobes are up to `LOW_MARGIN` times as high as those of a peak at
+/// this place that is as high as the spectrum near 0 Hz.
+const LOW: f64 = 1.5;
+const LOW_MARGIN: f64 = 4.5;
+
+/// Samples are limited to this level, far beyond any sound, because a sum of
+/// larger ones could be infinite.
+const LOUDEST: f32 = 1e30;
 
 /// Threads that resynthesize. More would compete with the rest of the program.
 const MAX_THREADS: usize = 4;
@@ -45,17 +55,28 @@ const CONTINUATION_FIT_DB: f32 = -20.0;
 /// Returns fewer than `k` when there are fewer: the side lobes that every
 /// sinusoid has in a spectrum are not counted, nor is anything 100 dB below the
 /// strongest.
+///
+/// The window must hold two periods of a sinusoid. A lower one is left out or has
+/// the wrong frequency, and an offset is left out. Both hide weak sinusoids that
+/// are a few times `sr / window.len()` away.
 pub fn analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial> {
     let len = window.len();
     let n_fft = len.saturating_mul(2).next_power_of_two();
     let mut peaks = Vec::new();
     let mut plan = Stft::zero_padded(len, n_fft);
-    spectral_peaks_into(plan.forward(window), sr, n_fft, len, usize::MAX, &mut peaks);
+    let spectrum = plan.forward(window);
+    spectral_peaks_into(spectrum, sr, n_fft, len, usize::MAX, &mut peaks);
 
     let bin_hz = f64::from(sr) / len as f64;
-    let floor = peaks
-        .first()
-        .map_or(0.0, |strongest| f64::from(strongest.amp * FLOOR));
+    // Height of the spectrum from 0 Hz to one bin of the window.
+    let low = spectrum
+        .iter()
+        .enumerate()
+        .take_while(|(i, _)| i * len <= n_fft)
+        .map(|(_, bin)| 4.0 * f64::from(bin.norm()) / len as f64)
+        .fold(0.0, f64::max);
+    let strongest = peaks.first().map_or(0.0, |peak| f64::from(peak.amp));
+    let floor = FLOOR * strongest.max(low);
     let mut found: Vec<Partial> = Vec::new();
     for peak in peaks {
         if found.len() == k {
@@ -70,7 +91,10 @@ pub fn analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial> {
                 f64::from(p.amp) * (near + mirrored)
             })
             .sum();
-        let limit = floor.max(SIDE_LOBE_MARGIN * side_lobes);
+        let from_low = (f64::from(peak.freq_hz) / bin_hz - LOW).max(LOBE);
+        let limit = floor
+            .max(SIDE_LOBE_MARGIN * side_lobes)
+            .max(LOW_MARGIN * low * side_lobe_height(from_low));
         if limit.total_cmp(&f64::from(peak.amp)).is_lt() {
             found.push(peak);
         }
@@ -82,8 +106,18 @@ pub fn analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial> {
 /// lobe, relative to the top. Zero inside the main lobe.
 fn side_lobe(bins: f64) -> f64 {
     let x = bins.abs();
-    if x > LOBE {
-        2.0 / (TAU * x * (x * x - 1.0))
+    if x > LOBE { side_lobe_height(x) } else { 0.0 }
+}
+
+/// The same for `x` greater than 1, wherever the main lobe ends.
+fn side_lobe_height(x: f64) -> f64 {
+    2.0 / (TAU * x * (x * x - 1.0))
+}
+
+/// Sets a sample that is not finite to zero and limits its level.
+fn sane(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-LOUDEST, LOUDEST)
     } else {
         0.0
     }
@@ -156,9 +190,8 @@ fn main_lobes(peaks: &[Partial], sr: u32, n_fft: usize) -> Vec<bool> {
 /// Where the signal is steady at an end, it is continued, because a tone that
 /// starts suddenly is not a few sinusoids. Elsewhere silence is added.
 fn extend(mono: &[f32], sr: u32) -> Vec<f32> {
-    let finite = mono.iter().map(|x| if x.is_finite() { *x } else { 0.0 });
     let mut extended = vec![0.0; N_FFT];
-    extended.extend(finite);
+    extended.extend(mono.iter().map(|x| sane(*x)));
     extended.resize(mono.len() + 2 * N_FFT, 0.0);
 
     let len = mono.len().min(N_FFT);
@@ -310,14 +343,15 @@ fn width(line: &str) -> usize {
 /// Entry 0 belongs to `f0` itself. Multiples at or above half the sample rate
 /// are 0, as is everything when `f0` is not positive (an unvoiced
 /// [`PitchFrame`](mg_core::PitchFrame)). Neighbouring harmonics are only told
-/// apart when the window holds at least two periods.
+/// apart when the window holds at least two periods. Samples that are not finite
+/// count as zero.
 pub fn harmonic_amplitudes(window: &[f32], sr: u32, f0: f32, n: usize) -> Vec<f32> {
     let weights = hann(window.len());
     let sum: f64 = weights.iter().map(|w| f64::from(*w)).sum();
     let weighted: Vec<f64> = window
         .iter()
         .zip(&weights)
-        .map(|(x, w)| f64::from(x * w))
+        .map(|(x, w)| f64::from(sane(*x) * w))
         .collect();
     (1..=n)
         .map(|harmonic| {
@@ -414,6 +448,40 @@ mod tests {
                 .any(|p| (p.freq_hz - 107.0 * bin).abs() < 0.5 * bin);
             assert_eq!(kept, expected, "{level}: {found:?}");
         }
+    }
+
+    /// Sound too low for the window has no peak, but its side lobes have.
+    #[test]
+    fn sound_near_zero_hertz_invents_no_partials() {
+        for len in [401, 882, 2_048, 4_096] {
+            let bin = SR as f32 / len as f32;
+            for periods in [0.0, 0.1, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5, 1.8] {
+                for phase in [0.0, 0.7, 1.57, 2.5, -2.3] {
+                    let low = partial(periods * bin, 0.5, phase);
+                    let found = analyze_frame(&evaluate(&[low], SR, 0.0, len), SR, 8);
+                    // At most the tone itself, not quite where it should be.
+                    assert!(
+                        found.len() <= 1 && found.iter().all(|p| p.freq_hz < 2.5 * bin),
+                        "{len}, {periods} periods, phase {phase}: {found:?}"
+                    );
+                }
+            }
+        }
+        // Without anything low, a weak partial there is kept.
+        let bin = SR as f32 / 4096.0;
+        let both = [
+            partial(300.0 * bin, 0.5, 0.0),
+            partial(6.0 * bin, 0.004, 0.0),
+        ];
+        let found = analyze_frame(&evaluate(&both, SR, 0.0, 4096), SR, 8);
+        assert_eq!(found.len(), 2, "{found:?}");
+        // The cases of the review.
+        let low = evaluate(&[partial(41.2, 0.5, 0.7)], SR, 0.0, 882);
+        assert!(analyze_frame(&low, SR, 8).is_empty());
+        let offset = [partial(880.0, 0.1, 0.0), partial(0.0, 0.1, 0.0)];
+        let found = analyze_frame(&evaluate(&offset, SR, 0.0, 882), SR, 4);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!((found[0].freq_hz - 880.0).abs() < 0.5, "{found:?}");
     }
 
     #[test]
@@ -621,6 +689,36 @@ mod tests {
     }
 
     #[test]
+    fn samples_that_are_not_finite_count_as_zero() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut x = sine(440.0, 0.5, 0.05);
+            x[700] = bad;
+            let mut expected = x.clone();
+            expected[700] = 0.0;
+            assert_eq!(
+                harmonic_amplitudes(&x, SR, 440.0, 3),
+                harmonic_amplitudes(&expected, SR, 440.0, 3)
+            );
+            assert_eq!(resynthesize(&x, SR, 4), resynthesize(&expected, SR, 4));
+        }
+    }
+
+    #[test]
+    fn extreme_levels_stay_finite() {
+        let x: Vec<f32> = (0..9_000)
+            .map(|i| if i / 50 % 2 == 0 { f32::MAX } else { f32::MIN })
+            .collect();
+        for k in [1, 64, 4_096] {
+            assert!(resynthesize(&x, SR, k).iter().all(|y| y.is_finite()), "{k}");
+        }
+        assert!(
+            harmonic_amplitudes(&x, SR, 441.0, 9)
+                .iter()
+                .all(|a| a.is_finite())
+        );
+    }
+
+    #[test]
     fn odd_input_is_harmless() {
         for x in [&[][..], &[0.5], &[0.0; 5_000], &[f32::NAN; 5_000]] {
             for sr in [0, SR] {
@@ -659,8 +757,8 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(24))]
 
         /// Frames overlap, and what one of them drops can cancel what another
-        /// one drops. So an extra term can cost a trace of energy, at most
-        /// 0.0027 % in thousands of random signals. 0.01 % is allowed.
+        /// one drops. So an extra term can cost a trace of energy: up to 0.094 %
+        /// in 60 000 of these signals. 0.01 % is allowed.
         #[test]
         fn residual_does_not_grow_with_k(x in any_signal()) {
             let mut last = 1.0;

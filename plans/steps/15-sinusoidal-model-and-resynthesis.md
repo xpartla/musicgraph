@@ -69,15 +69,21 @@ and `sinusoid::harmonic_amplitudes`, the functions of tasks 4 and 6.
   the loudest bin and two on each side. That second reading takes in one side
   lobe on one side only, and a sine between two bins then stays at −52 dB.
 - **A pure sine at K = 1:** 440 Hz, the signal of the acceptance list, leaves
-  −61.9 dB. Over 60 frequencies from 440 to 462 Hz the worst is −59.1 dB. That is
-  the limit of 4096/1024 frames with ±2 bins; wider lobes make it worse.
+  −61.9 dB. Over 60 frequencies from 440 to 462 Hz the worst is −59.1 dB. The
+  review tried 750 frequencies from 30 Hz to 22 kHz: about 40 % are above −60 dB,
+  the worst from 60 Hz up is −59.1 dB, and below that it reaches −51.9 dB (30 Hz).
+  That is the limit of 4096/1024 frames with ±2 bins; wider lobes make it worse.
 - **More terms can cost a trace.** Each frame gets closer with every term, and so
   `frame_residual_db` never grows with K; the test is exact. In `resynthesize` the
   frames overlap, and what one leaves out can cancel what its neighbour leaves
-  out. In about 23 000 comparisons on random signals 1.4 % rose, by at most
-  0.0027 % of the signal's energy. The property test allows 0.01 %. On the ten harmonics there is no rise.
+  out. The largest rise known is 0.19 % of the signal's energy, in a mix of low
+  tones 590 samples long. The signals of the property test rose by up to 0.094 %
+  in 60 000 cases of the review; three of them, all shorter than 200 samples, rose
+  by more than the 0.01 % that the test allows. On the ten harmonics there is no
+  rise.
 - **All peaks give the input back.** Between peaks lie bins that belong to none, so
-  a frame with fewer than K peaks is kept whole. Noise needs between 512 and 900 peaks.
+  a frame with fewer than K peaks is kept whole. Noise needs
+  between 512 and 900 peaks.
 - **Ends of the signal.** `resynthesize` pads both ends. If up to 32 partials
   describe the outermost 1024 samples to better than −20 dB, the padding continues
   them; otherwise it is silent. Without this a tone that is cut off at the ends
@@ -86,11 +92,25 @@ and `sinusoid::harmonic_amplitudes`, the functions of tasks 4 and 6.
   `analyze_frame` drops a peak that is no higher than the side lobes of the
   stronger ones at that place, and anything 100 dB below the strongest. A pure sine
   is therefore one term for any K.
+- **Sound near 0 Hz has no peak, only side lobes.** An offset, or a tone with less
+  than about one period in the window, used to give up to eight invented partials.
+  Now the height of the spectrum near 0 Hz also sets a limit, 4.5 times that of a
+  peak 1.5 bins up, measured over tones of 0 to 2 periods in all phases. Tests:
+  `sound_near_zero_hertz_invents_no_partials`. The price: next to a strong offset
+  or low tone, weak partials a few bins up are left out as well.
+- **Samples that are not finite count as zero** in `resynthesize` and
+  `harmonic_amplitudes`, and louder ones than 1e30 are limited, so that no sum
+  becomes infinite. The review found NaN in `harmonic_amplitudes`. Tests:
+  `samples_that_are_not_finite_count_as_zero`, `extreme_levels_stay_finite`.
 - **Speed:** ten minutes of noise take 0.6 s at K = 1 and 1.0 s at K = 64, on up to
   four threads (2.4 s at K = 64 on one, over the limit). Spectra are held for 6 s
   of sound per thread. The three per-picture functions together take 2.7 ms for
   4095 samples and K = 64.
 - **For step 18:**
+  - K must stay at 64 or less. At K = 256 ten minutes take 2.1 to 2.2 s, over the
+    limit of 2 s.
+  - `analyze_frame` needs two periods in the window. With the fixed 20 ms window a
+    tone below about 100 Hz is left out or has the wrong frequency.
   - `frame_residual_db` counts side lobes as missing. With a whole number of
     periods, a pure sine gives −78 dB (440 Hz, 401 samples). With the fixed 20 ms
     window it gives −34 dB.
@@ -98,7 +118,7 @@ and `sinusoid::harmonic_amplitudes`, the functions of tasks 4 and 6.
     can read `0.00`.
   - Phases use the minus sign `−` (U+2212). A line that does not fit even without
     terms is cut and ends in `…`.
-  - The offset of a signal (0 Hz) is never a term.
+  - The offset of a signal (0 Hz) is never a term, and neither are its side lobes.
 - **Outside "Owns":** `mg-analysis` has `mg-io` and `mg-separate` as
   dev-dependencies, because the real-recordings test needs real stems. The test
   separates ten seconds of each recording, so it loads the model.
