@@ -373,7 +373,8 @@ fn rhythm(project: &Workspace) -> Result<Vec<f32>, mg_io::Error> {
 
 const DRUMS_STAGE: About = About {
     id: StageId::Drums,
-    version: 1,
+    // 2: hits are detected. Version 1 always found none.
+    version: 2,
     inputs: &[StageId::Separate],
     files: &[DRUMS],
 };

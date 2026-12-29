@@ -1468,6 +1468,8 @@ version = "0.2.0"
 dependencies = [
  "mg-core",
  "mg-dsp",
+ "mg-io",
+ "mg-separate",
  "proptest",
 ]
 

@@ -1,6 +1,6 @@
 # Step 12 — Drum events
 
-Status: todo
+Status: done
 Wave: 3 · Depends on: 05 · Parallel with: 11, 13, 14
 Owns: `crates/mg-analysis/src/drums.rs`
 
@@ -46,7 +46,55 @@ Using the three drum test sounds from `mg-core::testsignal`:
 
 ## Decisions
 
-(fill in)
+**For step 17**
+
+- Drums hit together give one event each, with exactly the same time. Events of one kind
+  are at least 30 ms apart.
+- `strength` is the height of the onset envelope in the band of the drum, divided by the
+  highest of the whole stem. The envelope is logarithmic, and a hi-hat stays low: in the
+  two recordings kicks have 0.3 to 1.0, snares about 0.7, hi-hats 0.05 to 0.25. To
+  compare hits of one lane, scale by the highest strength of that kind.
+- `confidence` runs from 0 (as likely as not) to 1. Anything less likely than not is not
+  reported at all. A snare rarely gets more than 0.8. `Other` is not to be trusted.
+- `DrumConfig` holds all limits; `detect_with` takes one, `detect` uses the default.
+
+**How it works**
+
+- Onsets in three bands and in all frequencies give the moments. Peaks within 30 ms are
+  one hit, at the time of the onset in all frequencies, because the low band peaks up to
+  12 ms late on a real kick.
+- The spectrum before, during and after each moment decides about every kind on its own.
+  A kind is as good as its worst condition; the best alternative is "not this drum", so
+  the confidence is the margin between the two: 2 · score − 1.
+- The limits were set by looking at every hit of the drum stems of 30 s of "Let It Die"
+  (from 2:00) and "Aces High" (from 0:20), made by the separation model.
+- **The fall of a kick is the lowest level within 0.2 s**, not the level at one moment:
+  the bass drum of "Aces High" comes back after 0.1 s.
+- **Flatness alone does not find a snare.** The click of a real kick is as flat
+  (0.4 to 0.7) as a snare (0.4 to 0.65). What tells them apart is how much of the whole hit is
+  noise. Flatness stays as a condition against tones that bleed into the stem.
+
+**Known limits**
+
+- A hi-hat together with a snare is reported only when the top (above 10 kHz) is stronger
+  than white noise would be. On real snares it cannot be told from the snare, so
+  a steady eighth-note hi-hat has holes on the backbeat.
+- A snare under a much louder kick (10 dB, as when the two test sounds are added) is
+  taken for the click of the kick.
+- A loud sound that breaks off within one sample makes a click, which can be reported.
+- Snares and toms played as a fast fill are mixed up.
+
+**Contract changes**
+
+- Added `drums::detect_with(mono, sr, &DrumConfig)`, also in PLAN.md section 4.
+
+**Outside "Owns":** `mg-analysis` has `mg-io` and `mg-separate` as dev-dependencies, for the
+test with real drum stems. The `Drums` stage has version 2 (see the note below).
+
+**Measured:** ten minutes of audio in 2.0 to 2.2 s in release (limit 5 s).
+
+No tmux run: this step has no "End-to-end" section, and nothing on the screen shows the
+hits before step 17.
 
 - Note from step 09: raise the `version` of the `Drums` stage in
   `crates/mg-project/src/stages.rs` in the same pull request. Otherwise songs
