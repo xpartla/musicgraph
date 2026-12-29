@@ -44,3 +44,7 @@ and drum hits can be measured against the grid.
 ## Decisions
 
 (fill in)
+
+- Note from step 09: raise the `version` of the `Beats` stage in
+  `crates/mg-project/src/stages.rs` in the same pull request. Otherwise songs
+  that were analysed with the stub keep its empty result.
