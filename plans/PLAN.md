@@ -151,12 +151,15 @@ Cache layout:
   runtime/onnxruntime-<version>/   the ONNX Runtime library and its licence texts (added by step 06)
   projects/<key>/                  key = blake3(file bytes, range, model id)
     manifest.json                  source path, range, model, per-stage version and status
-    stems/{vocals,drums,bass,guitar,piano,other}.wav     44.1 kHz stereo 16-bit
+    stems/{vocals,drums,bass,guitar,piano,other}.wav     44.1 kHz stereo 32-bit float
     analysis/pitch.<stem>.json  beats.json  drums.json  chords.json
 ```
 
 Each pipeline stage has a version number. A stage reruns when its recorded
 version differs or its output is missing.
+
+Changed after step 09, approved by the user: the stems were 16-bit files, which
+clipped a stem louder than full scale. Samples outside -1 to 1 are now kept.
 
 Lane kinds:
 
@@ -332,7 +335,7 @@ Milestones:
 | CPU separation is slow on long files | it is cached; `--from/--to` limits the range; optional `cuda` feature |
 | WSLg audio latency is unknown to the app | manual offset keys, persisted in config |
 | No ALSA route to the WSLg PulseAudio server | check whether `cpal` offers a native PulseAudio host; otherwise ALSA-to-Pulse plugin (see section 11) |
-| Memory: six stereo stems of a 9-minute song as `f32` is about 1.2 GB | acceptable for the prototype; later hold stems as 16-bit |
+| Memory: six stereo stems of a 9-minute song as `f32` is about 1.2 GB | acceptable for the prototype; later hold stems as 16-bit, scaled so that peaks above 1.0 are not clipped |
 | Model licence wording differs between sources | fine for personal use; do not redistribute weights |
 
 ## 10. Out of scope for the prototype

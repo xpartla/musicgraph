@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mg_core::testsignal::{click_track, sine};
-use mg_core::{AudioBuffer, SAMPLE_RATE, StemId};
+use mg_core::{AudioBuffer, SAMPLE_RATE, SeparateError, Separator, StemId};
 use mg_io::wav;
 use mg_project::{
     Cache, Error, FakeSeparator, Outcome, ProgressEvent, ProjectData, Request, StageId, StemSource,
@@ -117,10 +117,13 @@ fn ten_seconds_go_through_every_stage() {
         let audio = wav::read(&path).unwrap();
         let format = (audio.sample_rate, audio.channels, audio.frames());
         assert_eq!(format, (SAMPLE_RATE, 2, 441_000));
-        // A plain header and two bytes for each sample.
-        let header = &fs::read(&path).unwrap()[..44];
-        assert_eq!(header[34..36], [16, 0]);
-        assert_eq!(fs::metadata(&path).unwrap().len(), 44 + 441_000 * 4);
+        // Four bytes for each sample after a header of the extensible kind,
+        // which says 32 bits, all of them used, and float (3).
+        let header = &fs::read(&path).unwrap()[..68];
+        assert_eq!(header[34..36], [32, 0]);
+        assert_eq!(header[38..40], [32, 0]);
+        assert_eq!(header[44..46], [3, 0]);
+        assert_eq!(fs::metadata(&path).unwrap().len(), 68 + 441_000 * 8);
     }
 
     let project = load(&outcome.dir).unwrap();
@@ -239,6 +242,99 @@ fn imported_stems_replace_the_model() {
     setup.write_stem("in", "piano.wav", SAMPLE_RATE, 0.4);
     let changed = setup.run(None, StemSource::Folder(&folder));
     assert_ne!(changed.dir, outcome.dir);
+}
+
+/// Returns one stem, louder than full scale.
+struct LoudDrums(AudioBuffer);
+
+impl Separator for LoudDrums {
+    fn separate(
+        &self,
+        _: &AudioBuffer,
+        _: &mut dyn FnMut(f32),
+    ) -> Result<Vec<(StemId, AudioBuffer)>, SeparateError> {
+        Ok(vec![(StemId::Drums, self.0.clone())])
+    }
+}
+
+/// Stereo with peaks of 1.4, and most samples between two steps of 16 bits.
+fn loud_stem(seconds: f64) -> AudioBuffer {
+    let left = sine(220.0, 1.4, seconds);
+    let samples = left.iter().flat_map(|&s| [s, s * -0.3]).collect();
+    let stem = AudioBuffer::new(SAMPLE_RATE, 2, samples);
+    assert!(stem.samples.iter().any(|&s| s > 1.33) && stem.samples.iter().any(|&s| s < -1.33));
+    stem
+}
+
+/// A separated stem can be louder than the mix ever was.
+#[test]
+fn stems_beyond_full_scale_come_back_unchanged() {
+    let setup = Setup::new(0.5);
+    let stem = loud_stem(0.5);
+    let separator = LoudDrums(stem.clone());
+    let source = StemSource::Model {
+        separator: &separator,
+        id: "loud",
+    };
+    let project = load(&setup.run(None, source).dir).unwrap();
+    // Not `assert_eq`, which would print every sample.
+    assert!(*project.stems[&StemId::Drums] == stem);
+}
+
+#[test]
+fn imported_stems_beyond_full_scale_come_back_unchanged() {
+    let setup = Setup::new(0.5);
+    let stem = loud_stem(0.5);
+    let folder = setup.dir.path().join("in");
+    fs::create_dir(&folder).unwrap();
+    wav::write_f32(&folder.join("drums.wav"), &stem).unwrap();
+    // At another rate the samples are new ones, but the peaks stay.
+    let half_rate = AudioBuffer::new(SAMPLE_RATE / 2, 2, stem.slice(0.0, 0.25).samples);
+    wav::write_f32(&folder.join("bass.wav"), &half_rate).unwrap();
+    let project = load(&setup.run(None, StemSource::Folder(&folder)).dir).unwrap();
+    assert!(*project.stems[&StemId::Drums] == stem);
+    let bass = &project.stems[&StemId::Bass].samples;
+    assert!(bass.iter().any(|&s| s > 1.33) && bass.iter().any(|&s| s < -1.33));
+}
+
+/// Version 1 of the separation kept the stems as 16 bits, clipped.
+#[test]
+fn stems_cached_as_16_bits_are_separated_again() {
+    let setup = Setup::new(0.5);
+    let stem = loud_stem(0.5);
+    let separator = LoudDrums(stem.clone());
+    let source = StemSource::Model {
+        separator: &separator,
+        id: "loud",
+    };
+    let dir = setup.run(None, source).dir;
+
+    // Turn the project into what version 1 left.
+    let drums = dir.join("stems/drums.wav");
+    wav::write_i16(&drums, &stem).unwrap();
+    let path = dir.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let separate = &mut manifest["stages"]["separate"];
+    assert_eq!(separate["status"], "done");
+    separate["version"] = 1.into();
+    separate["outputs"]["stems/drums.wav"] = fs::metadata(&drums).unwrap().len().into();
+    fs::write(&path, manifest.to_string()).unwrap();
+    assert!(*load(&dir).unwrap().stems[&StemId::Drums] != stem);
+
+    let mut ran = setup.run(None, source).ran;
+    ran.sort();
+    assert_eq!(
+        ran,
+        [
+            StageId::Separate,
+            StageId::Pitch,
+            StageId::Beats,
+            StageId::Drums,
+            StageId::Chords,
+        ]
+    );
+    assert!(*load(&dir).unwrap().stems[&StemId::Drums] == stem);
 }
 
 /// The stems are worked on one after the other, each with its name.
