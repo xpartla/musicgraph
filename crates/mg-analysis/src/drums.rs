@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use mg_core::{DrumEvent, DrumKind, Seconds};
 use mg_dsp::onset::{OnsetEnvelope, PeakConfig, onset_envelope, pick_peaks};
-use mg_dsp::stft::Stft;
+use mg_dsp::stft::{Stft, hann};
 
 /// The bands whose onsets are looked for, in hertz: where kicks, snares and
 /// hi-hats are strongest.
@@ -21,9 +21,22 @@ const WINDOW: usize = 1024;
 /// the window. The one before ends just in time not to hear the hit.
 const BEFORE: Seconds = -0.015;
 const ATTACK: [Seconds; 3] = [0.0, 0.006, 0.012];
-/// A hit has faded at one of these. A fast bass drum hits again within 90 ms, so
-/// waiting for one fixed moment would find the next hit.
-const LATER: [Seconds; 8] = [0.06, 0.08, 0.10, 0.12, 0.14, 0.16, 0.18, 0.20];
+/// A hit has faded at some point of this stretch. A fast bass drum hits again within
+/// 90 ms, so waiting for one fixed moment would find the next hit.
+const LATER: Seconds = 0.06;
+const LATER_SPECTRA: usize = 19;
+
+/// The window holds less than one period of a very deep note, so the level of a steady
+/// one goes up and down. Its true level is the highest of this many spectra, this
+/// far apart in seconds. Together they hear 39 ms, more than a period of the lowest
+/// string of a bass (31 Hz).
+const RIPPLE_SPECTRA: usize = 3;
+const RIPPLE_STEP: Seconds = 0.008;
+
+/// Length of the fade at the start of the signal, in seconds. Short enough to leave
+/// a hit on the first sample as it is, long enough to have next to nothing in the
+/// bands of snares and hi-hats.
+const FADE_IN: Seconds = 0.001;
 
 /// How far from an onset its height is looked for, in frames of the envelope. A
 /// deep kick is highest up to 12 ms after its click.
@@ -136,7 +149,8 @@ pub fn detect_with(mono: &[f32], sr: u32, cfg: &DrumConfig) -> Vec<DrumEvent> {
     // Broken samples are silent. The rest is scaled to a highest sample of 1,
     // because the onset envelope hardly hears what is below 0.001.
     let clean = |x: &f32| if x.is_finite() { x / peak } else { 0.0 };
-    let mono: Vec<f32> = mono.iter().map(clean).collect();
+    let mut mono: Vec<f32> = mono.iter().map(clean).collect();
+    fade_in(&mut mono, sr);
 
     let bands = ONSET_BANDS.map(|band| onset_envelope(&mono, sr, Some(band)));
     let all = onset_envelope(&mono, sr, None);
@@ -168,6 +182,16 @@ pub fn detect_with(mono: &[f32], sr: u32, cfg: &DrumConfig) -> Vec<DrumEvent> {
         event.strength /= highest.max(f32::MIN_POSITIVE);
     }
     events
+}
+
+/// Fades in the start of a signal, which can be in the middle of a sound. The step
+/// from silence up to that sound would be a click, and so a hit.
+fn fade_in(mono: &mut [f32], sr: u32) {
+    let len = (FADE_IN * f64::from(sr)).round() as usize;
+    // Rises like the first half of a Hann window.
+    for (x, gain) in mono.iter_mut().zip(hann(2 * len)).take(len) {
+        *x *= gain;
+    }
 }
 
 /// The times of all hits: the onsets in all frequencies, and those in single
@@ -218,6 +242,14 @@ struct Bands {
     /// The top of a hi-hat.
     air: f32,
 }
+
+const SILENT: Bands = Bands {
+    low: 0.0,
+    body: 0.0,
+    noise: 0.0,
+    presence: 0.0,
+    air: 0.0,
+};
 
 impl Bands {
     fn zip(self, other: Self, f: impl Fn(f32, f32) -> f32) -> Self {
@@ -313,28 +345,46 @@ impl<'a> Meter<'a> {
 
     /// What happens around an onset.
     fn hit(&mut self, t: Seconds) -> Hit {
+        // The last moment whose window is all inside the signal.
+        let end = (self.mono.len() as f64 - (WINDOW / 2) as f64) / self.rate;
         let mut at = |offset: Seconds| {
             let powers = self.powers(t + offset);
             (self.bands(&powers), flatness(&powers, &self.flatness_bins))
         };
-        let (before, _) = at(BEFORE);
+        let (mut before, _) = at(BEFORE);
+        for i in 1..RIPPLE_SPECTRA {
+            let (earlier, _) = at(BEFORE - i as f64 * RIPPLE_STEP);
+            before.low = before.low.max(earlier.low);
+        }
         let (mut attack, flatness) = at(ATTACK[0]);
         for offset in &ATTACK[1..] {
             attack = attack.zip(at(*offset).0, f32::max);
         }
-        let mut low = f32::MAX;
-        let mut total = f32::MAX;
-        for offset in LATER {
-            let (later, _) = at(offset);
-            low = low.min(later.low);
-            total = total.min(later.total());
+        let offsets = (0..LATER_SPECTRA).map(|i| LATER + i as f64 * RIPPLE_STEP);
+        // The end of the signal is not a sound that fades.
+        let inside = offsets.take_while(|offset| (0.0..=end).contains(&(t + offset)));
+        let later: Vec<Bands> = inside.map(|offset| at(offset).0).collect();
+        let quietest = |levels: &mut dyn Iterator<Item = Bands>| {
+            // A hit too close to the end to tell gets the benefit of the doubt.
+            let least = levels.reduce(|a, b| a.zip(b, f32::min));
+            least.unwrap_or(SILENT)
+        };
+        let faded = quietest(&mut later.iter().copied());
+        // Nobody knows what was before the start of the signal. Whatever goes on after
+        // the hit was probably there before it, too.
+        if t < -BEFORE {
+            let mut steady = later.windows(RIPPLE_SPECTRA).filter_map(|spectra| {
+                let spectra = spectra.iter().copied();
+                spectra.reduce(|a, b| a.zip(b, f32::max))
+            });
+            before = before.zip(quietest(&mut steady), f32::max);
         }
         Hit {
             attack,
             rise_db: attack.zip(before, above),
             total_rise_db: above(attack.total(), before.total()),
-            low_fall_db: above(attack.low, low),
-            total_fall_db: above(attack.total(), total),
+            low_fall_db: above(attack.low, faded.low),
+            total_fall_db: above(attack.total(), faded.total()),
             flatness,
         }
     }
@@ -637,6 +687,50 @@ mod tests {
         }
     }
 
+    /// A cymbal that rings when the range starts.
+    #[test]
+    fn a_hiss_that_already_sounds_at_the_start_has_no_hat() {
+        let mut hiss = silence(1.1);
+        for i in 0..200_u32 {
+            // Overlapping hats 5 ms apart make a steady hiss.
+            add(&mut hiss, 0.005 * f64::from(i), &hat());
+        }
+        let x = &hiss[2_205..];
+        let events = detect(x, SR);
+        assert!(events.iter().all(|e| e.t > 0.015), "{events:?}");
+    }
+
+    /// A selected range usually starts in the middle of a note.
+    #[test]
+    fn a_tone_that_already_sounds_at_the_start_has_no_events() {
+        for hz in [31.0, 41.2, 55.0, 73.4, 98.0, 140.0] {
+            for eighth in 0..8 {
+                // Eighths of a cycle into the second one of the tone.
+                let cut = ((1.0 + f64::from(eighth) / 8.0) / hz * f64::from(SR)) as usize;
+                let plain = sine(hz, 0.5, 2.0);
+                let rich = HarmonicTone::new(hz, &[0.4, 0.2, 0.1, 0.05]).render(2.0);
+                for tone in [plain, rich] {
+                    assert_eq!(detect(&tone[cut..], SR), [], "{hz} Hz, {eighth}/8");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hits_on_the_first_sample_are_found() {
+        for (sound, kind) in [kick(), snare(), hat()].iter().zip(KINDS) {
+            // Alone, and over a note that already sounds.
+            for bass in [0.0, 0.05] {
+                let mut x = scaled(&sine(55.0, 1.0, 2.0)[200..], bass);
+                add(&mut x, 0.0, sound);
+                let events = detect(&x, SR);
+                assert_eq!(found(&events), [kind], "{bass}");
+                assert!(events[0].t < 0.006, "{events:?}");
+                assert!(events[0].confidence > 0.5, "{events:?}");
+            }
+        }
+    }
+
     /// Bleed from the bass, 14 dB below the kick.
     #[test]
     fn a_bass_in_the_background_does_not_hide_the_pattern() {
@@ -706,6 +800,19 @@ mod tests {
     }
 
     // The parts.
+
+    #[test]
+    fn the_first_millisecond_fades_in() {
+        let mut x = [1.0; 50];
+        fade_in(&mut x, SR);
+        assert_eq!(x[0], 0.0);
+        close(x[22], 0.5, 1e-6);
+        assert!((0.99..1.0).contains(&x[43]), "{}", x[43]);
+        assert_eq!(x[44..], [1.0; 6]);
+        let mut short = [1.0; 3];
+        fade_in(&mut short, SR);
+        assert!(short[0] == 0.0 && short[2] > 0.0);
+    }
 
     fn envelope(values: &[f32]) -> OnsetEnvelope {
         OnsetEnvelope {
@@ -843,6 +950,47 @@ mod tests {
         close(hit.low_fall_db, 0.0, 1.0);
         let hit = Meter::new(&y, SR).hit(0.6);
         assert!(hit.low_fall_db > 40.0);
+    }
+
+    #[test]
+    fn at_the_start_a_hit_is_compared_with_what_goes_on() {
+        let x = sine(4_000.0, 0.5, 1.0);
+        let rise = |t: f64| Meter::new(&x, SR).hit(t);
+        for t in [0.0, 0.01] {
+            close(rise(t).rise_db.presence, 0.0, 0.1);
+            close(rise(t).total_rise_db, 0.0, 0.1);
+        }
+        // From here on the spectrum before counts. Half of its window is silent.
+        close(rise(-BEFORE).rise_db.presence, 3.0, 0.2);
+    }
+
+    #[test]
+    fn a_deep_tone_does_not_seem_to_rise() {
+        let x = HarmonicTone::new(31.0, &[0.4, 0.2, 0.1, 0.05]).render(2.0);
+        let mut meter = Meter::new(&x, SR);
+        for i in 0..32 {
+            let hit = meter.hit(0.5 + 0.001 * f64::from(i));
+            assert!(hit.rise_db.low < 3.0, "{}", hit.rise_db.low);
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_signal_is_no_fading() {
+        let x = sine(4_000.0, 0.5, 1.0);
+        let mut meter = Meter::new(&x, SR);
+        // Only the first few spectra after the hit are inside the signal.
+        close(meter.hit(0.89).total_fall_db, 0.0, 0.1);
+        // None is, so it may have faded.
+        assert!(meter.hit(0.95).total_fall_db > 40.0);
+    }
+
+    #[test]
+    fn a_hit_just_before_the_end_is_found() {
+        for (sound, kind) in [kick(), snare(), hat()].iter().zip(KINDS) {
+            let mut x = silence(1.0);
+            add(&mut x, 0.95, sound);
+            assert_eq!(found(&detect(&x, SR)), [kind]);
+        }
     }
 
     #[test]

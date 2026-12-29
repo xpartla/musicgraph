@@ -74,13 +74,36 @@ Using the three drum test sounds from `mg-core::testsignal`:
   (0.4 to 0.7) as a snare (0.4 to 0.65). What tells them apart is how much of the whole hit is
   noise. Flatness stays as a condition against tones that bleed into the stem.
 
+**Fixed in review: notes that already sound at the first sample**
+
+- A range usually starts inside a note, and the step up from silence was taken for a hit
+  (a hi-hat with confidence 1). The first millisecond now fades in, and a hit in the first
+  15 ms must be louder than what goes on after it, because nothing before it is known.
+- The same tests showed false kicks in the middle of steady bass notes with overtones
+  below 55 Hz: the window holds hardly a period of them, so their level goes up and down.
+  The level below 120 Hz before a hit is now the highest of three spectra. This costs six
+  of the 97 kicks in "Aces High", all with a confidence below 0.3.
+- Notes that go on to the end of the range no longer count as fading there.
+- Tests: `a_tone_that_already_sounds_at_the_start_has_no_events`,
+  `hits_on_the_first_sample_are_found`, `a_hiss_that_already_sounds_at_the_start_has_no_hat`,
+  `a_deep_tone_does_not_seem_to_rise`, `the_end_of_the_signal_is_no_fading`.
+
 **Known limits**
 
 - A hi-hat together with a snare is reported only when the top (above 10 kHz) is stronger
   than white noise would be. On real snares it cannot be told from the snare, so
   a steady eighth-note hi-hat has holes on the backbeat.
 - A snare under a much louder kick (10 dB, as when the two test sounds are added) is
-  taken for the click of the kick.
+  taken for the click of the kick, and a **hi-hat is reported in its place**, with full
+  confidence.
+- Limits are relative to the loud hits of the whole stem. The rock pattern played 12 dB
+  below the rest of a stem loses a quarter of its hi-hats, 15 dB below also its kicks and
+  snares, and at 18 dB below nothing is found.
+- Steady noise gives false kicks, a few per second, with confidence up to 0.9. A stem
+  that holds only hiss above `min_peak` may show the same.
+- When a range starts while a cymbal or drum still rings, the ringing often counts as one
+  hit at time 0. It fades like a soft hit, and what was before cannot be known. Cutting
+  the two 30 s stems at places away from any hit gave one in 54 of 147 and 21 of 70 cases.
 - A loud sound that breaks off within one sample makes a click, which can be reported.
 - Snares and toms played as a fast fill are mixed up.
 
@@ -91,7 +114,7 @@ Using the three drum test sounds from `mg-core::testsignal`:
 **Outside "Owns":** `mg-analysis` has `mg-io` and `mg-separate` as dev-dependencies, for the
 test with real drum stems. The `Drums` stage has version 2 (see the note below).
 
-**Measured:** ten minutes of audio in 2.0 to 2.2 s in release (limit 5 s).
+**Measured:** ten minutes of audio in 1.5 to 1.9 s in release (limit 5 s).
 
 **Real recordings:** `scripts/test-real.sh` passes, with the drum stems of 1:00 to 1:20 of both.
 Hits in the 30 s that the limits were set with, run through the pipeline:
@@ -99,7 +122,7 @@ Hits in the 30 s that the limits were set with, run through the pipeline:
 | Recording | per second | kicks | snares | hi-hats | others |
 |---|---|---|---|---|---|
 | Let It Die, from 2:00 | 3.2 | 34 | 0 | 61 | 0 |
-| Aces High, from 0:20 | 6.9 | 97 | 62 | 43 | 4 |
+| Aces High, from 0:20 | 6.7 | 91 | 62 | 43 | 6 |
 
 In "Aces High" the hits repeat bar after bar as kick, snare, kick, hi-hat. In "Let It Die" a
 bright sound with hardly anything below 300 Hz falls on every second beat, later on every
