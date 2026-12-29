@@ -42,6 +42,17 @@ const BLOCK_FRAMES: u32 = 2_048;
 /// error counts as final.
 const STALLED: Duration = Duration::from_secs(1);
 
+/// How long the pace of the device is measured before it is judged. Dropouts of
+/// up to half of this are forgiven.
+const PACE_WINDOW: Duration = Duration::from_secs(4);
+
+/// A device that asks for less than this part of real time is not responding.
+const SLOWEST_PACE: f64 = 0.5;
+
+/// A longer time between two looks at the device says that this program, or the
+/// whole machine, was stopped. What the device did meanwhile proves nothing.
+const UNWATCHED: Duration = Duration::from_secs(1);
+
 const ALSA_PULSE_PLUGIN: &str = "pulse";
 
 /// Samples per block of the silent backend: 1024 stereo frames.
@@ -51,9 +62,10 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Plays on the default output device.
 ///
-/// Tries PulseAudio directly, then ALSA's route to PulseAudio, then the ALSA
-/// default. The type parameter exists so that tests can supply a pretend sound
-/// system.
+/// Tries ALSA's route to PulseAudio, then PulseAudio directly, then the ALSA
+/// default. Directly is not first because on WSLg the sound server then sometimes
+/// stops asking for audio, for a reason not known. The type parameter exists so
+/// that tests can supply a pretend sound system.
 pub struct CpalBackend<H: HostTrait = cpal::Host> {
     hosts: fn() -> Vec<H>,
     output: Option<Output<<H::Device as DeviceTrait>::Stream>>,
@@ -61,9 +73,10 @@ pub struct CpalBackend<H: HostTrait = cpal::Host> {
 
 /// A device that was opened and started. Plays until it is dropped.
 struct Output<S> {
-    _stream: S,
+    stream: S,
     health: Arc<Health>,
     started: Instant,
+    pace: Pace,
 }
 
 impl CpalBackend {
@@ -86,27 +99,46 @@ impl<H: HostTrait> CpalBackend<H> {
 
 impl<H: HostTrait> Backend for CpalBackend<H>
 where
-    <H::Device as DeviceTrait>::Stream: Send,
+    <H::Device as DeviceTrait>::Stream: Send + 'static,
 {
     fn start(&mut self, render: &dyn Fn() -> RenderFn) -> Result<(), PlaybackError> {
         let mut result = Err(PlaybackError::NoDevice);
-        for host in (self.hosts)() {
-            for device in outputs(&host) {
-                match open(&device, render()) {
-                    Ok(output) => {
-                        self.output = Some(output);
-                        return Ok(());
-                    }
-                    Err(e) => result = Err(device_error(e)),
+        for device in outputs(&(self.hosts)()) {
+            match open(&device, render()) {
+                Ok(output) => {
+                    self.output = Some(output);
+                    return Ok(());
                 }
+                Err(e) => result = Err(device_error(e)),
             }
         }
         result
     }
 
     fn take_error(&mut self) -> Option<PlaybackError> {
-        let output = self.output.as_ref()?;
-        output.health.take_error(output.started, Instant::now())
+        self.take_error_at(Instant::now())
+    }
+}
+
+impl<H: HostTrait> CpalBackend<H>
+where
+    <H::Device as DeviceTrait>::Stream: Send + 'static,
+{
+    fn take_error_at(&mut self, now: Instant) -> Option<PlaybackError> {
+        let output = self.output.as_mut()?;
+        let rendered = output.health.rendered.load(Ordering::Relaxed);
+        let too_slow = output.pace.too_slow(rendered, now);
+        let error = output
+            .health
+            .take_error(output.started, now)
+            .or_else(|| too_slow.then_some(PlaybackError::NotResponding))?;
+        if let Some(Output { stream, health, .. }) = self.output.take() {
+            health.abandoned.store(true, Ordering::Relaxed);
+            // Closing waits for the sound server, which may not answer any more.
+            // Without a thread to spare it is closed right here.
+            let _ = std::thread::Builder::new().spawn(move || drop(stream));
+        }
+        Some(error)
     }
 }
 
@@ -118,15 +150,18 @@ fn system_hosts() -> Vec<cpal::Host> {
         .collect()
 }
 
-/// The outputs of a host worth trying, best first.
+/// The outputs worth trying, best first.
 ///
 /// ALSA has no default output on a machine where nobody configured one, WSL
-/// included, but its PulseAudio plugin can still be opened by name.
-fn outputs<H: HostTrait>(host: &H) -> impl Iterator<Item = H::Device> {
-    let plugin = host.devices().ok().and_then(|mut devices| {
+/// included, but its PulseAudio plugin can still be opened by name. ALSA is the
+/// last host, so the others are not asked for their devices if it has the plugin.
+fn outputs<H: HostTrait>(hosts: &[H]) -> impl Iterator<Item = H::Device> {
+    let plugin = hosts.iter().rev().find_map(|host| {
+        let mut devices = host.devices().ok()?;
         devices.find(|device| device.id().is_ok_and(|id| id.id() == ALSA_PULSE_PLUGIN))
     });
-    plugin.into_iter().chain(host.default_output_device())
+    let defaults = hosts.iter().filter_map(H::default_output_device);
+    plugin.into_iter().chain(defaults)
 }
 
 /// Opens a device and starts it.
@@ -152,18 +187,21 @@ fn open<D: DeviceTrait>(
                     out.fill(0.0);
                     return;
                 }
-                render(out, latency_frames(info, out.len() / usize::from(CHANNELS)));
-                blocks.rendered.fetch_add(1, Ordering::Relaxed);
+                let frames = out.len() / usize::from(CHANNELS);
+                render(out, latency_frames(info, frames));
+                blocks.rendered.fetch_add(frames as u64, Ordering::Relaxed);
             },
             move |e: cpal::Error| errors.report(e, Instant::now()),
             Some(OPEN_TIMEOUT),
         )
         .and_then(|stream| stream.play().map(|()| stream))
         .inspect_err(|_| health.abandoned.store(true, Ordering::Relaxed))?;
+    let started = Instant::now();
     Ok(Output {
-        _stream: stream,
+        stream,
         health,
-        started: Instant::now(),
+        started,
+        pace: Pace::new(started),
     })
 }
 
@@ -173,7 +211,7 @@ struct Health {
     /// The attempt failed. A device that opens after its timeout must not render,
     /// because that would move the clock of the device used instead.
     abandoned: AtomicBool,
-    /// Blocks rendered so far.
+    /// Frames rendered so far.
     rendered: AtomicU64,
     // Never locked while audio is rendered.
     errors: Mutex<Errors>,
@@ -222,6 +260,42 @@ impl Health {
             d.rendered != rendered || now.saturating_duration_since(d.since.max(started)) > STALLED
         })?;
         (doubt.rendered == rendered).then_some(doubt.error)
+    }
+}
+
+/// Compares the audio a device asks for with the time that passes. A device asks
+/// all the time, also while the engine is paused.
+///
+/// Some sound servers stop asking without reporting an error, or ask for a block
+/// only now and then, so neither errors nor the time since the last block tell.
+struct Pace {
+    /// Start of the present measurement, and [`Health::rendered`] at that moment.
+    since: Instant,
+    rendered: u64,
+    looked: Instant,
+}
+
+impl Pace {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            rendered: 0,
+            looked: now,
+        }
+    }
+
+    /// Whether the device was too slow in a measurement that ends now. Call often.
+    fn too_slow(&mut self, rendered: u64, now: Instant) -> bool {
+        let unwatched = now.saturating_duration_since(self.looked) > UNWATCHED;
+        self.looked = now;
+        let passed = now.saturating_duration_since(self.since);
+        if !unwatched && passed < PACE_WINDOW {
+            return false;
+        }
+        let asked = (rendered - self.rendered) as f64 / f64::from(SAMPLE_RATE);
+        self.since = now;
+        self.rendered = rendered;
+        !unwatched && asked < passed.as_secs_f64() * SLOWEST_PACE
     }
 }
 

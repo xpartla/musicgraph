@@ -31,6 +31,9 @@ pub enum PlaybackError {
     /// The output device could not be opened, or failed while playing.
     #[error("audio output failed: {0}")]
     Device(String),
+    /// The output device was opened but takes hardly any audio.
+    #[error("the sound device is not responding")]
+    NotResponding,
     /// A buffer was not converted to the common sample rate first.
     #[error("audio must be at {expected} Hz, got {0} Hz", expected = mg_core::SAMPLE_RATE)]
     SampleRate(u32),
