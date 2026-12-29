@@ -81,9 +81,9 @@ pub fn detect(mono: &[f32], sr: u32, beats: Option<&BeatGrid>) -> Vec<ChordSegme
         let (start, end) = (edge[0], edge[1]);
         let level = rms(span(start, end, 1.0 / rate, mono));
         let powers = span(start, end, gram.hop_s, &powers);
-        let share = powers.iter().sum::<f64>() / powers.len() as f64 / level.powi(2);
+        let power = powers.iter().sum::<f64>() / powers.len() as f64;
         let profiles = span(start, end, chroma.hop_s, &chroma.data);
-        let scores = scores(level, share, profiles);
+        let scores = scores(level, power, profiles);
         (end - start, scores)
     });
     let blocks: Vec<_> = blocks.collect();
@@ -143,9 +143,9 @@ fn rms(samples: &[f32]) -> f64 {
     (energy / samples.len() as f64).sqrt()
 }
 
-/// Compares the average of some chroma frames with every triad. `share` is the part
-/// of the block's power that is in the notes.
-fn scores(rms: f64, share: f64, frames: &[[f32; 12]]) -> Scores {
+/// Compares the average of some chroma frames with every triad. `power` is the
+/// part of the block's mean square that is in the notes.
+fn scores(rms: f64, power: f64, frames: &[[f32; 12]]) -> Scores {
     let mut scores = [0.0; NONE + 1];
     // A block with NaN in it counts as silent, too.
     let audible = rms >= SILENCE;
@@ -153,7 +153,7 @@ fn scores(rms: f64, share: f64, frames: &[[f32; 12]]) -> Scores {
 
     let sums: [f32; 12] = std::array::from_fn(|note| frames.iter().map(|f| f[note]).sum());
     let size = sums.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if audible && (share < MIN_SHARE || size == 0.0) {
+    if audible && (power < MIN_SHARE * rms.powi(2) || size == 0.0) {
         // Whatever it is, it fits every chord equally badly.
         scores[..NONE].fill(FLAT);
     } else if audible {
@@ -448,6 +448,9 @@ mod tests {
         assert_eq!(scores(1.0, 1.0, &[[0.0; 12]]), unknown);
         assert_eq!(scores(1.0, 0.99 * MIN_SHARE, &d_minor), unknown);
         assert_eq!(scores(1.0, MIN_SHARE, &d_minor), loud);
+        // Half the level is a quarter of the power.
+        assert_eq!(scores(0.5, 0.24 * MIN_SHARE, &d_minor), unknown);
+        assert_eq!(scores(0.5, 0.26 * MIN_SHARE, &d_minor), loud);
     }
 
     #[test]
