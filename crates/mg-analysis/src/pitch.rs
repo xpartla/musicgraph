@@ -6,6 +6,9 @@
 //! form tries all thresholds, each with its own weight, which gives several
 //! candidates with probabilities. The path of least cost through the candidates
 //! of all frames is the contour.
+//!
+//! The windows for that are long, so they blur a pitch that moves. Once it is known
+//! roughly, it is measured again on the short stretch around the frame.
 
 use std::sync::Arc;
 
@@ -44,6 +47,14 @@ const OCTAVE_COST: f64 = 2.0;
 /// How close to whole octaves a leap has to be for that, in semitones.
 const OCTAVE_WIDTH: f64 = 0.5;
 
+/// The pitch of a frame is measured over about this many samples, 23 ms, and one
+/// period.
+const STRETCH: f64 = 1_024.0;
+
+/// How far that measurement may move a period: down to this share of it, and up by
+/// the same factor. This is about a semitone.
+const NEARBY: f64 = 0.94;
+
 /// Search range and framing of the pitch tracker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PitchConfig {
@@ -74,7 +85,9 @@ impl PitchConfig {
 ///
 /// Frame `i` is centred on sample `i · hop`, and there is one for every such
 /// sample. Near the ends of the signal, where a centred window would reach
-/// outside, the first or last whole window is used instead.
+/// outside, the first or last whole window is used instead. `cfg.frame` is the
+/// window that finds the pitch. Its value is then measured over a shorter one, of
+/// 25 to 70 ms, so that it follows vibrato and slides.
 ///
 /// `confidence` is the probability that the frame has a pitch inside the
 /// configured range. It is below 0.5 exactly where `f0_hz` is 0.0, and zero where
@@ -95,10 +108,28 @@ fn track_with(mono: &[f32], sr: u32, cfg: &PitchConfig, threads: usize) -> Pitch
             frame.candidates.clear();
         }
     }
+    let mut contour = smooth(&frames);
+    in_parts(&mut contour, threads, |first, part| {
+        for (i, frame) in (first..).zip(part) {
+            sharpen(frame, mono, i * cfg.hop, sr, cfg);
+        }
+    });
     PitchTrack {
         hop_s: cfg.hop as f64 / f64::from(sr.max(1)),
-        frames: smooth(&frames),
+        frames: contour,
     }
+}
+
+/// Works on equal parts of `items` at the same time. `work` also gets the index of
+/// the first item of its part.
+fn in_parts<T: Send>(items: &mut [T], threads: usize, work: impl Fn(usize, &mut [T]) + Sync) {
+    let share = items.len().div_ceil(threads.max(1)).max(1);
+    let work = &work;
+    std::thread::scope(|scope| {
+        for (part, items) in items.chunks_mut(share).enumerate() {
+            scope.spawn(move || work(part * share, items));
+        }
+    });
 }
 
 /// What one frame says on its own.
@@ -132,17 +163,13 @@ fn observe(mono: &[f32], sr: u32, cfg: &PitchConfig, threads: usize) -> Vec<Obse
     }
     let window = cfg.frame.min(mono.len());
     let mut frames = vec![Observation::default(); mono.len().div_ceil(cfg.hop)];
-    let share = frames.len().div_ceil(threads.max(1));
-    std::thread::scope(|scope| {
-        for (part, frames) in frames.chunks_mut(share).enumerate() {
-            scope.spawn(move || {
-                let mut yin = Yin::new(window, sr, cfg);
-                for (i, frame) in frames.iter_mut().enumerate() {
-                    let centre = (part * share + i) * cfg.hop;
-                    let start = centre.saturating_sub(window / 2).min(mono.len() - window);
-                    *frame = yin.observe(&mono[start..start + window]);
-                }
-            });
+    in_parts(&mut frames, threads, |first, part| {
+        let mut yin = Yin::new(window, sr, cfg);
+        for (i, frame) in (first..).zip(part) {
+            let start = (i * cfg.hop)
+                .saturating_sub(window / 2)
+                .min(mono.len() - window);
+            *frame = yin.observe(&mono[start..start + window]);
         }
     });
     frames
@@ -187,7 +214,7 @@ impl Yin {
     fn observe(&mut self, window: &[f32]) -> Observation {
         self.padded.fill(0.0);
         for (dst, x) in self.padded.iter_mut().zip(window) {
-            *dst = if x.is_finite() { f64::from(*x) } else { 0.0 };
+            *dst = usable(*x);
         }
         // The quieter half counts, so that a note does not begin before its first
         // sample or go on after its last.
@@ -236,6 +263,74 @@ impl Yin {
                 .push(difference * shift as f64 / sum.max(f64::MIN_POSITIVE));
         }
     }
+}
+
+/// A sample that is not finite counts as silence.
+fn usable(sample: f32) -> f64 {
+    if sample.is_finite() {
+        f64::from(sample)
+    } else {
+        0.0
+    }
+}
+
+/// Measures the pitch of a voiced frame again, close to its centre. Leaves it alone
+/// when there is no clear period near the one found before.
+fn sharpen(frame: &mut PitchFrame, mono: &[f32], centre: usize, sr: u32, cfg: &PitchConfig) {
+    if frame.f0_hz == 0.0 {
+        return;
+    }
+    let rate = f64::from(sr);
+    if let Some(period) = period_near(mono, centre, rate / f64::from(frame.f0_hz)) {
+        let f0_hz = (rate / period) as f32;
+        if (cfg.fmin..=cfg.fmax).contains(&f0_hz) {
+            frame.f0_hz = f0_hz;
+        }
+    }
+}
+
+/// The shift close to `period` at which the signal around `centre` repeats best.
+///
+/// `None` when there is none, or when the signal is too short.
+fn period_near(mono: &[f32], centre: usize, period: f64) -> Option<f64> {
+    let length = stretch(period);
+    let (shortest, longest) = (
+        (period * NEARBY) as usize,
+        (period / NEARBY).ceil() as usize,
+    );
+    let latest = mono.len().checked_sub(length + longest)?;
+    let start = centre
+        .saturating_sub((length + period as usize) / 2)
+        .min(latest);
+    let samples: Vec<f64> = mono[start..start + length + longest]
+        .iter()
+        .map(|x| usable(*x))
+        .collect();
+    let mismatches: Vec<f64> = (shortest..=longest)
+        .map(|shift| mismatch(&samples[..length], &samples[shift..]))
+        .collect();
+    let (position, _) = troughs(&mismatches)
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(shortest as f64 + position)
+}
+
+/// How many samples are compared with those one period later: whole periods, at
+/// least one, and close to `STRETCH`.
+fn stretch(period: f64) -> usize {
+    (period * (STRETCH / period).round().max(1.0)).round() as usize
+}
+
+/// The energy of the difference between two stretches, relative to that of both.
+/// Samples of the longer one without a partner are left out.
+fn mismatch(a: &[f64], b: &[f64]) -> f64 {
+    let (difference, energy) = a
+        .iter()
+        .zip(b)
+        .fold((0.0, 0.0), |(difference, energy), (a, b)| {
+            (difference + (a - b).powi(2), energy + a * a + b * b)
+        });
+    difference / f64::max(energy, f64::MIN_POSITIVE)
 }
 
 /// How far samples stray from their mean, as RMS, less what rounding could account
@@ -394,8 +489,8 @@ const TENTHS_OF_HZ: std::ops::RangeInclusive<u8> = 30..=90;
 /// apart while the vibrato lasts, and there are none in the first and last 0.25 s
 /// of a note.
 ///
-/// The depth comes out a little too small, because the tracker averages the pitch
-/// over its window.
+/// The depth comes out a little too small, by up to 7 cents in 50 for a fast one on a
+/// low note, because the tracker averages the pitch over a stretch of 25 to 70 ms.
 pub fn vibrato(track: &PitchTrack) -> Vec<VibratoEstimate> {
     let window = (VIBRATO_WINDOW_S / track.hop_s).round() as usize;
     if !(MIN_WINDOW..=track.frames.len()).contains(&window) {
@@ -565,6 +660,57 @@ mod tests {
                 );
                 assert!(median < 5.0, "{freq}: {median}");
                 assert!(errors.iter().all(|e| *e < 20.0), "{freq}: {errors:?}");
+            }
+        }
+    }
+
+    /// The range and window the bass stem is tracked with.
+    const BASS_STEM: PitchConfig = PitchConfig::for_range(30.0, 400.0);
+
+    #[test]
+    fn a_glide_is_followed_with_the_long_window() {
+        for (from, to) in [(220.0, 330.0), (41.2, 61.8)] {
+            let tone = HarmonicTone {
+                glide_to_hz: Some(to),
+                ..HarmonicTone::new(from, &[0.4, 0.2, 0.1])
+            };
+            let track = track(&tone.render(1.0), SR, &BASS_STEM);
+            assert_eq!(voiced_share(&track), 1.0, "{from}");
+            for (i, frame) in track.frames.iter().enumerate() {
+                let t = i as f64 * track.hop_s;
+                let error = cents(frame.f0_hz, tone.f0_at(t, 1.0));
+                assert!(error.abs() < 20.0, "{from}: frame {i} is {error} cents off");
+                if (0.05..0.95).contains(&t) {
+                    assert!(error.abs() < 5.0, "{from}: frame {i} is {error} cents off");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vibrato_of_a_bass_is_measured() {
+        for freq in [41.2, 55.0, 110.0, 220.0] {
+            for rate_hz in [4.0, 5.0, 6.0, 7.0, 8.0] {
+                let tone = HarmonicTone {
+                    vibrato: Some(testsignal::Vibrato {
+                        rate_hz,
+                        depth_cents: 50.0,
+                    }),
+                    ..HarmonicTone::new(freq, &[0.4, 0.2, 0.1])
+                };
+                let found = vibrato(&track(&tone.render(1.5), SR, &BASS_STEM));
+                let depths = found.iter().map(|v| v.depth_cents);
+                let (least, most) =
+                    depths.fold((f32::MAX, 0.0f32), |(a, b), d| (a.min(d), b.max(d)));
+                println!("{freq} Hz, vibrato {rate_hz} Hz: depth {least:.1} to {most:.1}");
+                // At the ends of the range, some estimates may fall outside it.
+                assert!(found.len() > 30, "{freq}, {rate_hz}: {}", found.len());
+                for v in found {
+                    let rate_error = f64::from(v.rate_hz) - rate_hz;
+                    let depth_error = f64::from(v.depth_cents) - 50.0;
+                    assert!(rate_error.abs() < 0.5, "{freq}, {rate_hz}: {v:?}");
+                    assert!(depth_error.abs() < 10.0, "{freq}, {rate_hz}: {v:?}");
+                }
             }
         }
     }
@@ -893,6 +1039,55 @@ mod tests {
                     "{length}, {shift}: {found} not {expected}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn stretches_are_whole_periods() {
+        for (period, length) in [
+            (1_400.0, 1_400),
+            (1_070.0, 1_070),
+            (401.0, 1_203),
+            (100.0, 1_000),
+            (33.4, 1_035),
+        ] {
+            assert_eq!(stretch(period), length, "{period}");
+        }
+    }
+
+    #[test]
+    fn mismatch_is_relative_to_the_energy() {
+        assert_eq!(mismatch(&[1.0, 2.0], &[1.0, 2.0, 9.0]), 0.0);
+        assert_eq!(mismatch(&[1.0, 2.0], &[-1.0, -2.0]), 2.0);
+        assert_eq!(mismatch(&[3.0, 0.0], &[1.0, 0.0]), 0.4);
+        assert_eq!(mismatch(&[0.0], &[0.0]), 0.0);
+    }
+
+    #[test]
+    fn a_period_is_measured_only_close_by() {
+        let x = sine(441.0, 0.5, 0.1);
+        for near in [97.0, 100.0, 103.0] {
+            let period = period_near(&x, 2_000, near).unwrap();
+            assert!((period - 100.0).abs() < 0.01, "{near}: {period}");
+        }
+        for far in [80.0, 125.0] {
+            assert_eq!(period_near(&x, 2_000, far), None, "{far}");
+        }
+        assert_eq!(period_near(&x[..1_100], 500, 100.0), None);
+        assert!(period_near(&x[..1_107], 500, 100.0).is_some());
+    }
+
+    #[test]
+    fn a_measurement_does_not_leave_the_range() {
+        let x = sine(441.0, 0.5, 0.1);
+        for (fmax, expected) in [(500.0, 441.0), (440.0, 435.0)] {
+            let mut frame = PitchFrame {
+                f0_hz: 435.0,
+                confidence: 1.0,
+            };
+            let config = PitchConfig::for_range(100.0, fmax);
+            sharpen(&mut frame, &x, 2_000, SR, &config);
+            assert!((frame.f0_hz - expected).abs() < 0.1, "{fmax}: {frame:?}");
         }
     }
 
@@ -1273,12 +1468,23 @@ mod tests {
                     .concat();
                 let same = agreement(&halves, &whole.frames);
                 let vibratos = vibrato(&whole);
+                let mut changes = vec![0.0];
+                for pair in whole
+                    .frames
+                    .windows(2)
+                    .filter(|w| w.iter().all(|f| f.f0_hz > 0.0))
+                {
+                    changes.push(cents(pair[1].f0_hz, pair[0].f0_hz.into()).abs());
+                }
+                changes.sort_by(f64::total_cmp);
                 assert!(vibratos.windows(2).all(|v| v[0].t < v[1].t), "{name}");
                 println!(
-                    "{name}: {:.0} % voiced, {:.1} % the same in halves, {} vibrato estimates",
+                    "{name}: {:.0} % voiced, {:.1} % the same in halves, {} vibrato estimates, \
+                     median change per frame {:.1} cents",
                     100.0 * voiced_share(&whole),
                     100.0 * same,
-                    vibratos.len()
+                    vibratos.len(),
+                    changes[changes.len() / 2]
                 );
                 assert!(same > 0.95, "{name}: {same}");
             }

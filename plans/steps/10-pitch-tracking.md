@@ -68,9 +68,9 @@ Using `mg-core::testsignal`:
   has to be voiced throughout. There is none in the first and last quarter of a
   second of a note, nor near a gap. It takes 0.4 s for ten minutes: call it once,
   not for every picture.
-- The depth of a vibrato comes out a little too small, because the tracker
-  averages over its window. This is worst for a fast vibrato on the bass, whose
-  window is twice as long.
+- The depth of a vibrato comes out a little too small, because the pitch is averaged
+  over a short stretch. For ±50 cents with the bass configuration it reads 46
+  to 48 at 6 Hz, and at worst 43.5 (8 Hz on a 41 Hz note).
 
 **How it works**
 
@@ -84,12 +84,18 @@ Using `mg-core::testsignal`:
 - **No threshold steps.** The usual form tries 100 thresholds. Here the weight of the
   thresholds that choose a trough is taken straight from the distribution, which
   is exact and needs no table.
+- **The pitch is measured twice.** The window of task 2 finds it, and then a stretch of
+  about 23 ms plus one period around the frame gives its value, at most a semitone
+  away. The long window alone read a 6 Hz, ±50 cent vibrato on the bass as
+  32 to 35 cents, and the ends of the 220 to 330 Hz glide were 32 cents off. Tests:
+  `vibrato_of_a_bass_is_measured`, `a_glide_is_followed_with_the_long_window`.
 - **The path runs over the candidates themselves**, not over pitch bins, so the pitch
-  keeps its full precision. Steady tones are within 0.6 cents.
+  keeps its full precision. Steady tones are within 0.4 cents.
 - **The thresholds have a mean of 0.25**, where the paper uses 0.1 to 0.2. Separated
   stems are not clean: with 0.15, the bass line of "Aces High" had 112 separate
   runs in 30 s, with 0.25 it has 60 and the same notes. White noise is still
-  100 % unvoiced.
+  100 % unvoiced. The cost is the first of the known limits below: with 0.2 or less,
+  its example comes out right.
 - **A candidate outside the range keeps its share of the probability.** Otherwise a
   note above `fmax` would be shown an octave lower.
 - **The level of a frame is that of its quieter half**, around its mean. A note then
@@ -109,20 +115,23 @@ Using `mg-core::testsignal`:
 
 **Known limits**
 
-- A tone with a weak fundamental and no other odd harmonics (third, fifth and so on)
-  is nearly the same as one an octave higher, and is reported as that.
+- A tone whose odd harmonics are all weak next to the even ones is reported an octave
+  too high. With the fundamental 20 dB below the second harmonic, that happens when
+  the third is about 10 dB below it or weaker: amplitudes 0.03, 0.3, 0.09 are wrong,
+  0.03, 0.3, 0.105 are right.
 - Distorted guitar chords are mostly unvoiced, as the notes above expect.
 
 **Measured** (release build, 16 threads)
 
-- Ten minutes of mono audio: 0.5 s with a window of 2048, 1.0 s with 4096.
+- Ten minutes of mono audio, voiced throughout: 1.0 s with a window of 2048, 1.3 s
+  with 4096.
 - Real stems, 1:00 to 1:10 of each recording. All values are in range, 1, 3 and 16
   threads agree exactly, and halves tracked separately agree with the whole:
 
   | Song | Stem | Voiced | Same in halves |
   |---|---|---|---|
-  | Let It Die | bass / vocals / guitar | 7 / 15 / 64 % | 98.8 / 100 / 99.8 % |
-  | Aces High | bass / vocals / guitar | 82 / 51 / 0 % | 99.5 / 99.8 / 100 % |
+  | Let It Die | bass / vocals / guitar | 7 / 15 / 64 % | 98.8 / 100 / 100 % |
+  | Aces High | bass / vocals / guitar | 82 / 51 / 0 % | 99.7 / 99.8 / 100 % |
 - Ran the program in tmux on the first 30 s of "Aces High" with separated stems
   (`--stems`, `--no-audio`, a temporary cache): it starts and quits with status 0,
   and the three pitch files have 2584 frames each, 82 % (bass), 6 % (vocals) and
