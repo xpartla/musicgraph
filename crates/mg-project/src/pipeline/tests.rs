@@ -362,37 +362,82 @@ fn a_decoded_song_is_used_as_it_is() {
     assert_eq!(project.stems[&StemId::Bass].frames(), 4);
 }
 
-/// Two runs at the same time do the work once: the second waits, then finds it
-/// done.
+/// Clearing the folders by hand between two runs must not stop the second one.
 #[test]
-fn a_second_run_waits_for_the_first() {
+fn an_interrupted_run_resumes_without_its_folders() {
     let song = Song::new();
-    let source = song.dir.path().join("song.wav");
-    let start = |progress: &mut dyn FnMut(ProgressEvent)| {
+    let stopped = catch_unwind(AssertUnwindSafe(|| {
+        let source = song.dir.path().join("song.wav");
         let request = song.request(&source);
         let stages = Stages::standard(request.stems);
-        run(&song.projects(), &request, &stages, progress).unwrap()
-    };
-    let (is_waiting, waits) = mpsc::channel();
-    thread::scope(|scope| {
-        let mut second = None;
-        let first = start(&mut |_| {
-            if second.is_none() {
-                let is_waiting = is_waiting.clone();
-                second =
-                    Some(scope.spawn(move || start(&mut |event| is_waiting.send(event).unwrap())));
-                let event = waits.recv_timeout(Duration::from_secs(60)).unwrap();
-                assert!(event.message.contains("waiting"), "{event:?}");
+        run(&song.projects(), &request, &stages, &mut |event| {
+            assert!(event.stage != Separate, "stopped");
+        })
+    }));
+    assert!(stopped.is_err());
+    assert_eq!(song.status(Separate), Status::Pending);
+    for folder in ["stems", "analysis"] {
+        fs::remove_dir_all(song.project().join(folder)).unwrap();
+    }
+    assert_eq!(song.ran(&[]), [Separate, Pitch, Beats, Drums, Chords]);
+    assert_eq!(song.ran(&[]), []);
+}
+
+/// Two runs at the same time do the work once: the second waits, then does what
+/// the first left. Its message about waiting does not stay on the screen.
+#[test]
+fn a_second_run_waits_for_the_first() {
+    let after_waiting = [Separate, Pitch, Beats, Drums, Chords];
+    for (stop_first_at, expected) in [
+        (None, &[][..]),
+        (Some(Separate), &after_waiting),
+        (Some(Decode), &ALL),
+    ] {
+        let song = Song::new();
+        let source = song.dir.path().join("song.wav");
+        let start = |progress: &mut dyn FnMut(ProgressEvent)| {
+            let request = song.request(&source);
+            let stages = Stages::standard(request.stems);
+            run(&song.projects(), &request, &stages, progress).unwrap()
+        };
+        let (is_waiting, waits) = mpsc::channel();
+        thread::scope(|scope| {
+            let mut second = None;
+            let first = catch_unwind(AssertUnwindSafe(|| {
+                start(&mut |event| {
+                    if second.is_none() {
+                        let is_waiting = is_waiting.clone();
+                        second =
+                            Some(scope.spawn(move || {
+                                start(&mut |event| is_waiting.send(event).unwrap())
+                            }));
+                        let event = waits.recv_timeout(Duration::from_secs(60)).unwrap();
+                        assert!(event.message.contains("waiting"), "{event:?}");
+                        assert_eq!((event.stage, event.fraction), (Decode, 0.0));
+                    }
+                    assert!(Some(event.stage) != stop_first_at, "stopped");
+                })
+            }));
+            assert_eq!(first.is_ok(), stop_first_at.is_none());
+            let second = second.unwrap().join().unwrap();
+            if let Ok(first) = first {
+                assert_eq!((first.ran.len(), &first.dir), (6, &second.dir));
             }
+            let mut ran = second.ran;
+            ran.sort();
+            assert_eq!(ran, expected);
         });
-        assert_eq!(first.ran.len(), 6);
-        let second = second.unwrap().join().unwrap();
-        assert_eq!((second.ran, second.dir), (vec![], first.dir));
-    });
-    assert!(
-        waits.try_recv().is_err(),
-        "the second run did more than wait"
-    );
+
+        let events: Vec<_> = waits.try_iter().collect();
+        let (decode, others): (Vec<_>, Vec<_>) =
+            events.into_iter().partition(|event| event.stage == Decode);
+        let last = decode.last().expect("the message about waiting stays");
+        assert_eq!((last.fraction, last.message.as_str()), (1.0, "done"));
+        let ends = decode.iter().filter(|event| event.fraction == 1.0);
+        assert_eq!(ends.count(), 1);
+        assert_eq!(decode.len() > 1, stop_first_at == Some(Decode));
+        assert_eq!(others.is_empty(), stop_first_at.is_none());
+    }
 }
 
 #[test]
