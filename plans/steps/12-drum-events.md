@@ -47,3 +47,7 @@ Using the three drum test sounds from `mg-core::testsignal`:
 ## Decisions
 
 (fill in)
+
+- Note from step 09: raise the `version` of the `Drums` stage in
+  `crates/mg-project/src/stages.rs` in the same pull request. Otherwise songs
+  that were analysed with the stub keep its empty result.

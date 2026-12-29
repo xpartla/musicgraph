@@ -9,7 +9,7 @@ shared contract. Every implementation agent reads it before starting a step in
 Open an audio file. The app separates it into instrument stems once, caches the
 result, then shows one lane per instrument, in sync with playback. Lanes can be
 muted and soloed. A zoom key moves between three scales, each with its own
-maths:
+maths. A song opens in Phrase zoom, which scrolls with the music:
 
 | Zoom | Window | What is shown | The maths |
 |---|---|---|---|
@@ -28,7 +28,7 @@ the stem, change K, and read the residual in dB.
    beat grid, drum events, chords. All other DSP (spectra, envelopes, scope,
    equation, resynthesis) is computed live inside the app.
 3. The cursor is driven by the audio clock (frames actually played), never by a
-   timer.
+   timer. Section 5 says how it is smoothed between two readings of that clock.
 4. One guitar lane. No lead/rhythm separation. The guitar lane shows a melody
    line over a chord view. Stereo-pan split is a stretch step.
 5. Pitch is shown as a continuous contour with confidence, not as transcribed
@@ -115,6 +115,18 @@ Added by step 01: `SeparateError` is a non-exhaustive enum with `ModelMissing { 
 `StemId::name` and `Display`, giving the lower-case name used in cache files;
 `Default` for `PitchTrack` and `BeatGrid`.
 
+Added by step 14, for bars that show average loudness (nothing existing
+changed):
+
+```rust
+// mg-dsp: RMS per column, over the same columns as `query`; `EnvelopePyramid` also keeps the energy of each block
+// With several channels, the energy is the mean over all samples of all channels, never that of a mono mix.
+EnvelopePyramid::query_rms(&self, t0: Seconds, t1: Seconds, columns: usize) -> Vec<f32>
+EnvelopePyramid::query_rms_into(&self, t0: Seconds, t1: Seconds, columns: usize, out: &mut Vec<f32>)
+// mg-tui: a solid body of this height in front of the peaks, which are then drawn fainter
+EnvelopeWidget::body(self, rms: &[f32]) -> Self
+```
+
 Analysis entry points in `mg-analysis`. Step 01 creates them as stubs that
 return empty results, so the pipeline runs end to end from the first day and
 each analysis step only fills in a body:
@@ -136,14 +148,18 @@ Cache layout:
 ```text
 ~/.cache/musicgraph/
   models/htdemucs_6s.onnx
+  runtime/onnxruntime-<version>/   the ONNX Runtime library and its licence texts (added by step 06)
   projects/<key>/                  key = blake3(file bytes, range, model id)
     manifest.json                  source path, range, model, per-stage version and status
-    stems/{vocals,drums,bass,guitar,piano,other}.wav     44.1 kHz stereo 16-bit
+    stems/{vocals,drums,bass,guitar,piano,other}.wav     44.1 kHz stereo 32-bit float
     analysis/pitch.<stem>.json  beats.json  drums.json  chords.json
 ```
 
 Each pipeline stage has a version number. A stage reruns when its recorded
 version differs or its output is missing.
+
+Changed after step 09, approved by the user: the stems were 16-bit files, which
+clipped a stem louder than full scale. Samples outside -1 to 1 are now kept.
 
 Lane kinds:
 
@@ -164,8 +180,13 @@ Lanes whose level is far below the mix are hidden by default.
   mute and solo are atomics. Stem audio is immutable and shared. A track's
   buffer can be swapped atomically (used by "hear the equation").
 - Worker threads: background DSP (spectrogram tiles, resynthesis). Results come
-  back over channels.
+  back over channels. A tile covers a fixed stretch of the song, not the current
+  window, so that scrolling reuses it.
 - Displayed time = frames played ÷ sample rate − device latency − user offset.
+  A sound device updates it only once per block (2048 frames, 46 ms), so
+  step 14 smooths what is shown in between: it runs on evenly, is pulled gently
+  towards the audio clock, never runs backwards while playing and is never more
+  than one block away from the clock.
 - When no lane is muted or replaced, the engine plays the original mix rather
   than the sum of stems.
 
@@ -176,8 +197,38 @@ lane · `m` mute · `s` solo · `h` show hidden lanes · `1/2/3` Song/Phrase/Cyc
 `e` hear the equation · `k/K` fewer/more terms · `[`/`]` audio-video offset ·
 `?` help · `q` quit.
 
-In Song and Phrase zoom the plot is static and the cursor moves; the page flips
-when the cursor reaches the edge. In Cycle zoom the plot redraws in place.
+How each zoom level follows playback:
+
+- Song: the whole range as a still picture; the cursor moves over it.
+- Phrase: the sound scrolls from right to left past a cursor that stays in
+  place, one third of the way from the left edge. The window is 6 s at first;
+  `+/-` step through 2, 3, 4, 6, 10, 15 and 20 s.
+- Cycle: the plot redraws in place.
+
+A song opens in Phrase zoom, because Song zoom moves only one column every
+second or two and cannot show single beats.
+
+Rules for scrolling:
+
+- It has no special cases. The window always reaches from a third of its length
+  before the position to two thirds after it, also at the start and the end of
+  the song and when the song is shorter than the window. Columns outside the
+  song stay empty, without the line that stands for silence.
+- The picture moves by whole columns, and all lanes, rulers and overlays move
+  together. What a column shows depends only on the sound in it, so nothing
+  changes shape while it moves.
+- A seek redraws the picture at the new position at once. A new window length
+  stretches it about the cursor.
+- Pausing stops the picture at once without a sound device. With one, sound that
+  was already sent is still heard, so the picture runs on for the device latency
+  (about 110 ms on WSLg, 3 columns at 160×45; sometimes more) and then stands
+  still.
+
+Above the lanes, at every zoom level, a one-row strip shows the loudness of the
+whole song with the current position and the visible window.
+
+Envelope bars show average loudness (RMS) as a solid body, with the peaks
+fainter behind it.
 
 CLI: `musicgraph <file> [--from 7:42] [--to 7:52] [--stems <dir>] [--no-audio]
 [--record-output <wav>]`.
@@ -271,7 +322,7 @@ never edit the same `Cargo.toml`, `lib.rs` or `mod.rs`.
 Milestones:
 
 - A (after 08): `musicgraph song.flac` plays with a moving cursor over an envelope.
-- B (after 14): stems in stacked lanes with mute and solo.
+- B (after 14): stems in stacked lanes that scroll with the music, with mute and solo.
 - C (after 16–18): all three zoom levels; "hear the equation" works.
 - D (after 19–20): polished prototype with a validation report.
 
@@ -284,7 +335,7 @@ Milestones:
 | CPU separation is slow on long files | it is cached; `--from/--to` limits the range; optional `cuda` feature |
 | WSLg audio latency is unknown to the app | manual offset keys, persisted in config |
 | No ALSA route to the WSLg PulseAudio server | check whether `cpal` offers a native PulseAudio host; otherwise ALSA-to-Pulse plugin (see section 11) |
-| Memory: six stereo stems of a 9-minute song as `f32` is about 1.2 GB | acceptable for the prototype; later hold stems as 16-bit |
+| Memory: six stereo stems of a 9-minute song as `f32` is about 1.2 GB | acceptable for the prototype; later hold stems as 16-bit, scaled so that peaks above 1.0 are not clipped |
 | Model licence wording differs between sources | fine for personal use; do not redistribute weights |
 
 ## 10. Out of scope for the prototype
@@ -342,11 +393,14 @@ Rules for layer 3:
 - Generate inputs in the test (short synthetic WAVs or stem folders). Never
   read from `assets/`; it does not exist in CI.
 - Use the harness's isolated cache and config directories.
+- From step 14 on, open songs with `--stems`. A plain song needs the separation
+  model, which CI does not have.
 - Wait for text or a condition; do not sleep. Assert on stable text and cells,
   not on whole screens that contain a running clock.
 - Check audio through `--no-audio --record-output` and the harness's audio
   assertions.
-- Each step adds its own test file and does not edit another step's.
+- Each step adds its own test file and does not edit another step's, unless
+  its "Owns" names it.
 
 Rules for layer 5:
 
@@ -414,9 +468,9 @@ Extra tests each step owes, beyond its own acceptance list:
 | 11 beats | beats strictly increasing and inside the file | — | tempo between 60 and 200; two overlapping ranges agree within 2 % or a factor of two |
 | 12 drums | events sorted and inside the file; strength and confidence in 0..1 | — | event rate between 0.5 and 25 per second on the drums stem |
 | 13 chords | segments contiguous, non-overlapping, covering the range | — | same as left on real stems |
-| 14 lanes UI | random key sequences never panic with 0 to 6 lanes | random keys for 20 s with stems loaded; both terminal sizes | open each recording through the full pipeline without error |
+| 14 lanes UI | random key sequences never panic with 0 to 6 lanes; for any position, window length and width the cursor keeps its column, and one column further on the lanes show the same, moved by one column; RMS queries equal brute force and never exceed the peaks; for any series of clock readings the smoothed position never runs backwards while playing and stays within one block of the clock | random keys for 20 s with stems loaded; both terminal sizes | open each recording through the full pipeline without error; from its middle, the Phrase view changes at least 10 times in a second of playback |
 | 15 equation | residual never increases with K; output length equals input; no NaN for any input including silence | — | residual at K = 64 is better than at K = 1 on every stem |
-| 16, 17, 18 views | render never panics for any cursor, window or missing analysis | random keys for 20 s in that zoom level; both terminal sizes | view renders at ten random positions of each recording |
+| 16, 17, 18 views | render never panics for any cursor, window or missing analysis; at Phrase zoom, one column further on the plot is the same, moved by one column, apart from fixed labels | random keys for 20 s in that zoom level; both terminal sizes | view renders at ten random positions of each recording |
 | 19 polish | arbitrary config file contents never panic | random keys with help and progress screens involved | — |
 | 22 harness | — | its own fixture tests | — |
 
@@ -515,7 +569,7 @@ every crate. It starts at `0.0.0`, which is never released.
 | Version | Milestone | Steps that must be on `develop` |
 |---|---|---|
 | v0.1.0 | A: a file plays with a moving cursor | 01–04, 07, 08, 22, 23 |
-| v0.2.0 | B: stems in lanes with mute and solo | plus 05, 06, 09, 14 |
+| v0.2.0 | B: stems in scrolling lanes with mute and solo | plus 05, 06, 09, 14 |
 | v0.3.0 | C: three zoom levels, "hear the equation" | plus 10–13, 15–18 |
 | v0.4.0 | D: polished prototype with validation report | plus 19, 20 |
 | v0.5.0 | stretch: guitar pan split | plus 21 |

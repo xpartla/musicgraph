@@ -17,7 +17,8 @@ use super::*;
 struct Script {
     /// The default output of each host. An empty name means there is none.
     defaults: Vec<&'static str>,
-    /// Further devices, the same on every host.
+    /// Further devices, on the last host only: ALSA has its plugins, other sound
+    /// systems do not.
     others: Vec<&'static str>,
     /// Devices that cannot be opened.
     build_fails: Vec<&'static str>,
@@ -29,6 +30,7 @@ struct Script {
     on_open: Vec<(&'static str, ErrorKind)>,
     /// How long opening takes after the first of those errors.
     open_takes: Duration,
+    close_takes: Duration,
     config: Option<StreamConfig>,
     playing: bool,
     /// What each opened device was given, in order.
@@ -43,7 +45,13 @@ thread_local! {
 struct FakeHost(&'static str);
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct FakeDevice(&'static str);
-struct FakeStream(&'static str);
+struct FakeStream(&'static str, Duration);
+
+impl Drop for FakeStream {
+    fn drop(&mut self) {
+        std::thread::sleep(self.1);
+    }
+}
 
 impl fmt::Display for FakeDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -66,7 +74,10 @@ impl HostTrait for FakeHost {
         true
     }
     fn devices(&self) -> Result<Self::Devices, Error> {
-        let names = SCRIPT.with_borrow(|script| script.others.clone());
+        let names = SCRIPT.with_borrow(|script| {
+            let last = script.defaults.last() == Some(&self.0);
+            if last { script.others.clone() } else { vec![] }
+        });
         let devices: Vec<_> = names.into_iter().map(FakeDevice).collect();
         Ok(devices.into_iter())
     }
@@ -137,7 +148,7 @@ impl DeviceTrait for FakeDevice {
             if script.build_fails.contains(&self.0) {
                 return Err(failure(self.0));
             }
-            Ok(FakeStream(self.0))
+            Ok(FakeStream(self.0, script.close_takes))
         })
     }
 
@@ -269,12 +280,13 @@ fn every_output_is_tried_until_one_works() {
         });
         (result, SCRIPT.with_borrow(|script| script.opened.clone()))
     };
-    // The plugin comes before the default of the same host; others are ignored.
+    // ALSA's plugin comes before the sound server itself, whose client freezes on
+    // WSLg; the defaults follow in the order of the hosts, and others are ignored.
     assert_eq!(try_all(vec![]), (Ok(()), vec!["pulse"]));
     assert_eq!(try_all(vec!["pulse"]), (Ok(()), vec!["pulse", "server"]));
     assert_eq!(
         try_all(vec!["pulse", "server"]),
-        (Ok(()), vec!["pulse", "server", "pulse", "alsa"])
+        (Ok(()), vec!["pulse", "server", "alsa"])
     );
     let (result, _) = try_all(vec!["pulse", "server", "alsa"]);
     assert!(result.unwrap_err().to_string().contains("alsa"));
@@ -321,6 +333,8 @@ fn only_errors_that_end_the_stream_are_reported_and_only_once() {
         ErrorKind::DeviceNotAvailable,
         ErrorKind::HostUnavailable,
     ] {
+        // A device that failed is closed, so each error needs a new one.
+        let (mut backend, _, _calls) = start(working());
         report(kind, "first");
         report(kind, "second");
         let error = backend.take_error().unwrap().to_string();
@@ -415,4 +429,107 @@ fn a_stall_is_measured_from_the_first_error_after_the_start() {
     assert_eq!(health.take_error(at(0), at(4_000)), None);
     let taken = health.take_error(at(0), at(4_001)).unwrap().to_string();
     assert!(taken.contains("fourth"), "{taken}");
+}
+
+/// Looks at the backend every 100 ms for `seconds`, while the device asks for
+/// `frames` in between. Returns the time of the first error and the error.
+fn watch(
+    backend: &mut CpalBackend<FakeHost>,
+    from: Instant,
+    seconds: u64,
+    frames: usize,
+) -> Option<(Duration, PlaybackError)> {
+    (1..=seconds * 10).find_map(|i| {
+        if frames > 0 {
+            SCRIPT.with_borrow_mut(|script| script.callbacks[0](Duration::ZERO, frames));
+        }
+        let passed = Duration::from_millis(100 * i);
+        let error = backend.take_error_at(from + passed)?;
+        Some((passed, error))
+    })
+}
+
+#[test]
+fn a_device_that_silently_stops_asking_is_reported_once_and_closed() {
+    // Not at all, and a little now and then: 10 % and 49 % of real time.
+    for frames in [0, 441, 2_160] {
+        let (mut backend, _, calls) = start(working());
+        let from = backend.output.as_ref().unwrap().started;
+        let (after, error) = watch(&mut backend, from, 60, frames).unwrap();
+        assert_eq!(error, PlaybackError::NotResponding);
+        assert_eq!(after, PACE_WINDOW, "{frames}");
+
+        assert!(backend.output.is_none());
+        assert_eq!(watch(&mut backend, from + after, 60, 0), None);
+        // Should it wake up again, it must not move the clock.
+        while calls.try_recv().is_ok() {}
+        ask(0);
+        assert!(calls.try_recv().is_err());
+    }
+}
+
+#[test]
+fn a_device_that_stops_after_a_while_is_reported() {
+    let (mut backend, _, _calls) = start(working());
+    let from = backend.output.as_ref().unwrap().started;
+    assert_eq!(watch(&mut backend, from, 60, 4_410), None);
+    let from = from + Duration::from_secs(60);
+    let (after, _) = watch(&mut backend, from, 60, 0).unwrap();
+    assert_eq!(after, PACE_WINDOW);
+}
+
+#[test]
+fn a_device_that_keeps_up_or_drops_out_shortly_is_kept() {
+    let (mut backend, _, _calls) = start(working());
+    let mut from = backend.output.as_ref().unwrap().started;
+    // Half of real time is just enough.
+    for (seconds, frames) in [(60, 4_410), (60, 2_205), (2, 0), (2, 4_410), (60, 4_410)] {
+        assert_eq!(watch(&mut backend, from, seconds, frames), None);
+        from += Duration::from_secs(seconds);
+    }
+}
+
+#[test]
+fn time_in_which_the_program_was_stopped_does_not_count() {
+    let opened = Instant::now();
+    let at = |ms| opened + Duration::from_millis(ms);
+    let mut pace = Pace::new(opened);
+    // Stopped for an hour, then the measurement starts afresh.
+    assert!(!pace.too_slow(0, at(1_000)));
+    assert!(!pace.too_slow(0, at(3_600_000)));
+    for ms in (3_601_000..3_604_000).step_by(1_000) {
+        assert!(!pace.too_slow(0, at(ms)), "{ms}");
+    }
+    assert!(pace.too_slow(0, at(3_604_000)));
+
+    // Looking once a second is often enough, a little less is not.
+    let mut pace = Pace::new(opened);
+    for ms in (1_001..60_000).step_by(1_001) {
+        assert!(!pace.too_slow(0, at(ms)), "{ms}");
+    }
+}
+
+/// Closing a device can take as long as the sound server does not answer.
+#[test]
+fn closing_a_device_that_failed_is_not_waited_for() {
+    // It fell silent, fell silent after an error, or said that it ended.
+    for kind in [
+        None,
+        Some(ErrorKind::Xrun),
+        Some(ErrorKind::DeviceNotAvailable),
+    ] {
+        let (mut backend, _, calls) = start(Script {
+            close_takes: Duration::from_secs(2),
+            ..working()
+        });
+        if let Some(kind) = kind {
+            report(kind, "failed");
+        }
+        let from = Instant::now();
+        assert!(watch(&mut backend, from, 60, 0).is_some());
+        drop(backend);
+        assert!(from.elapsed() < Duration::from_secs(1), "{kind:?}");
+        ask(0);
+        assert!(calls.try_recv().is_err(), "it would move the clock");
+    }
 }
