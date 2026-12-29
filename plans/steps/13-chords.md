@@ -99,16 +99,16 @@ wrong model for strummed chords; this is the right one.
 
 **Observed**
 
-- Ten minutes take 0.5 s in release.
+- Ten minutes take 0.7 s in release.
 - Real stems with the beats of step 11, "02 - Let It Die.mp3" from 2:00 to 2:30:
-  10 segments, every change on a beat. "Aces High" from 0:20 to 0:50: 17 segments,
+  10 segments, every change on a beat. "Aces High" from 0:20 to 0:50: 16 segments,
   every change on a beat. Whether these are the right chords needs a person.
 
   ```text
-  0.00 G, 11.27 D#, 13.64 C, 17.51 D, 18.97 D#, 21.38 Fm, 22.34 C, 25.25 D, 26.70 D#, 29.12 C
+  0.00 Cm, 11.27 D#, 13.64 C, 17.51 D, 18.97 D#, 21.38 Fm, 22.34 C, 25.25 D, 26.70 D#, 29.12 C
 
-  0.00 Fm, 1.90 A, 2.84 E, 5.32 C, 8.38 G, 9.37 Am, 12.31 Cm, 13.28 Am, 15.69 Cm, 17.15 Am,
-  20.01 G, 23.80 F#m, 25.67 G, 27.51 D, 28.42 E, 28.89 F#, 29.36 Dm
+  0.00 C#, 1.90 A, 2.84 E, 5.32 C, 8.38 G, 9.37 Am, 12.31 Cm, 13.28 Am, 15.69 Cm, 17.15 Am,
+  20.01 G, 23.80 F#m, 25.67 G, 27.51 D, 28.42 E, 28.89 F#m
   ```
 
 - tmux, 160×45, `--no-audio`, both ranges with their cached stems: beats and
