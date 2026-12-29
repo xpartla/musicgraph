@@ -37,7 +37,8 @@ solid body is the average loudness and the fainter part behind it the peaks.
 "Not implemented yet" at the top of a lane means that its bars stand in for a
 view that is still to come.
 
-Without a sound device it says so and runs in silence. `--no-audio` asks for
+Without a sound device, or if the device stops responding, it says so and runs
+in silence. `--no-audio` asks for
 that directly, and `--record-output out.wav` then saves what would have been
 heard. `musicgraph --help` lists all options.
 
