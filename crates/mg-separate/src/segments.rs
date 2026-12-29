@@ -60,7 +60,7 @@ pub(crate) fn separate(
         for (stem, planes) in stems.iter_mut().zip(output.chunks(segment * CHANNELS)) {
             let (left, right) = planes.split_at(segment);
             let target = &mut stem[start * CHANNELS..][..length * CHANNELS];
-            for (i, frame) in target.chunks_exact_mut(CHANNELS).enumerate() {
+            for (i, frame) in target.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
                 frame[0] += fade[i] * left[before + i];
                 frame[1] += fade[i] * right[before + i];
             }
@@ -72,7 +72,7 @@ pub(crate) fn separate(
     }
 
     for stem in &mut stems {
-        for (frame, weight) in stem.chunks_exact_mut(CHANNELS).zip(&weights) {
+        for (frame, weight) in stem.as_chunks_mut::<CHANNELS>().0.iter_mut().zip(&weights) {
             for sample in frame {
                 *sample = *sample / weight * level.scale + level.mean;
                 if !sample.is_finite() {
