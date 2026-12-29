@@ -148,6 +148,7 @@ Cache layout:
 ```text
 ~/.cache/musicgraph/
   models/htdemucs_6s.onnx
+  runtime/onnxruntime-<version>/   the ONNX Runtime library and its licence texts (added by step 06)
   projects/<key>/                  key = blake3(file bytes, range, model id)
     manifest.json                  source path, range, model, per-stage version and status
     stems/{vocals,drums,bass,guitar,piano,other}.wav     44.1 kHz stereo 16-bit
