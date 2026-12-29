@@ -115,8 +115,8 @@ Added by step 01: `SeparateError` is a non-exhaustive enum with `ModelMissing { 
 `StemId::name` and `Display`, giving the lower-case name used in cache files;
 `Default` for `PitchTrack` and `BeatGrid`.
 
-To be added by step 14, for bars that show average loudness (nothing existing
-changes):
+Added by step 14, for bars that show average loudness (nothing existing
+changed):
 
 ```rust
 // mg-dsp: RMS per column, over the same columns as `query`; `EnvelopePyramid` also keeps the energy of each block

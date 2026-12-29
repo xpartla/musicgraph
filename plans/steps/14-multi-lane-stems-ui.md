@@ -1,6 +1,6 @@
 # Step 14 — Multi-lane stems UI (milestone B)
 
-Status: todo
+Status: done
 Wave: 3 · Depends on: 08, 09 · Parallel with: 11, 12, 13
 Owns: `crates/musicgraph/src/{main,app,cli,lanes,clock}.rs`, `crates/musicgraph/src/views/{mod,overview}.rs`, `crates/musicgraph/tests/e2e_14_lanes.rs`, `crates/musicgraph/tests/e2e_08_shell.rs` (task 10 only), `crates/mg-dsp/src/envelope.rs` and `crates/mg-tui/src/envelope.rs` (additions only), and the snapshots of these files
 
@@ -170,11 +170,99 @@ and a seek.
 
 ## Contract changes
 
-- Planned, additive: the RMS queries of `EnvelopePyramid` and
-  `EnvelopeWidget::body`, as listed in PLAN.md section 4. Existing results and
-  signatures stay as they are, and so does step 04's limit of 200 ms for
-  building the pyramid of ten minutes.
+- Additive, as listed in PLAN.md section 4: `EnvelopePyramid::query_rms` and
+  `query_rms_into`, and `EnvelopeWidget::body`. Existing results and signatures
+  are unchanged. Building the pyramid of ten minutes takes 31 ms (limit 200 ms).
 
 ## Decisions
 
-(fill in: the exact `render_lane` signatures, `LaneData` and `ViewCtx` fields)
+### Contract for steps 16, 17 and 18
+
+One function per zoom and kind of lane, each in its own file:
+
+```rust
+// song.rs, phrase_drums.rs
+render_lane(frame: &mut Frame<'_>, plot: Rect, ctx: &ViewCtx<'_>, lane: &LaneData) -> Caption
+// phrase_pitched.rs, cycle.rs: with a `State: Default` of their own, kept per lane
+render_lane(frame: &mut Frame<'_>, plot: Rect, ctx: &ViewCtx<'_>, lane: &LaneData, state: &mut State) -> Caption
+// overlays.rs
+const RULER_ROWS: u16
+rows_above(ctx: &ViewCtx<'_>, lane: &LaneData) -> u16  // kept free between title and plot
+render(frame: &mut Frame<'_>, ctx: &ViewCtx<'_>, ruler: Rect, lanes: &[Placed<'_>])  // over the finished plots
+```
+
+- `ViewCtx { zoom, window: (t0, t1), columns, song_columns, cursor, focus, theme,
+  duration, full_scale, beats }`. `axis()` gives the time axis, `cursor_column()`
+  the column of the cursor, `parts_with_song(parts)` the dots or columns that hold
+  the song. In Phrase zoom the window can reach outside the song: draw nothing
+  there.
+- `LaneData { id, title, audio, envelope, peak, loudest, quiet, pitch, drums,
+  chords }`. The last three are `None` without a result, and a view must cope.
+- `Caption { readout, badge }` is what the title row shows on the right.
+- `State` is the place for `lanes::Tiles`: `Tiles::new(length, capacity, compute)`
+  and once per frame `view(window, duration)`, which never waits and gives `None`
+  for tiles that are not ready. Tiles are fixed stretches of the song. The next two
+  are requested ahead of time. A tile whose computation panics stays `None`.
+- `views::render_envelope` draws bars and body for any view that wants them.
+- The Cycle window starts at the displayed position.
+- Step 18 needs keys of its own (`e`, `k`), which means a small edit in `app.rs`.
+
+### Behaviour the plan left open
+
+- The body is not cut off where the peaks are lopsided and lower on one side.
+- A song whose loudest stem sample is at most -60 dB is drawn at its true size.
+  Stretching it to 95 % would show noise as music.
+- `+` also works as `=`, without shift. `↑/↓` stop at the first and last lane.
+- With lanes hidden, the header says how many and which key shows them.
+- The zoom level and the window length are in the status row, after the time.
+- Mute and solo are kept if the sound device fails.
+- The smoothed clock is pulled to the engine's with a time constant of 0.5 s, by
+  at most 40 % of the frame time. It follows any clock that never runs backwards.
+  A jump backwards without a seek is followed at once, which is what changing the
+  offset (step 19) will look like.
+- `stem_source` in `main.rs` is the one place that chooses the separator.
+- If another run on the same song does the work, its waiting line ends with "done
+  by another run". Progress is cut to the width of a narrow terminal.
+- `Owns` leaves out `song.rs`, `phrase_pitched.rs`, `phrase_drums.rs`, `cycle.rs`
+  and `overlays.rs`, but task 5 asks for their first version, so they changed too.
+- README.md still describes v0.1.0. The release has to correct it.
+
+### Measured (release build)
+
+- A frame of 200×50 with six lanes, at a new position each time: 1.3 ms (limit 8).
+- A second start of a 30 s range reaches the screen in about 0.2 s.
+
+### Seen in tmux
+
+160×45, 30 s of each recording, `--no-audio`. The stems came from `FakeSeparator`,
+because step 06 was not on `develop` yet.
+
+- Six lanes whose envelopes differ from each other, all with a body in a stronger
+  colour than the peaks (drums: 250,200,90 against 113,90,41).
+- Three captures 0.2 s apart in Phrase zoom show the same shapes further to the
+  left each time, single drum hits with gaps between them, and the cursor in the
+  same column. The drums lane of Let It Die, 0.4 s apart:
+
+```text
+       │0:02.0      │0:02.5      │0:03.0      │0:03.5       │0:04.0      │0:
+▌
+▌      ⢀⣤⡄          ⢰⣆    ⢀⡀    ⢀⣴⡄    ⢀⡀    ⢀⣦⡀    ⢀     ⢠⣦     ⣀     ⢰⣦⡀
+▌⠶⠶⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⠾⣿⠶⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶
+▌      ⠉⠛⠃          ⠸⠟    ⠈⠁     ⠻⠃    ⠈⠁    ⠈⠿⠁    ⠉     ⠘⠛     ⠈     ⠸⠟⠁
+ ▶ playing  0:03.7 / 0:30.0  Phrase 6 s
+
+         │0:02.5      │0:03.0      │0:03.5       │0:04.0      │0:04.5      │
+▌
+▌        ⢰⣆    ⢀⡀    ⢀⣴⡄    ⢀⡀    ⢀⣦⡀    ⢀     ⢠⣦     ⣀     ⢰⣦⡀    ⣀     ⣰⣄
+▌⠶⠾⣿⠶⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⣿⠶⠶⠶⠶⢾⣿⣿⠶⠶⠶⠶⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⢾⣿⣷⠶⠶⠶⠶⣿⣿⣿
+▌        ⠸⠟    ⠈⠁     ⠻⠃    ⠈⠁    ⠈⠿⠁    ⠉     ⠘⠛     ⠈     ⠸⠟⠁    ⠉     ⠹⠏
+ ▶ playing  0:04.1 / 0:30.0  Phrase 6 s
+```
+
+- The overview strip marks the window with a lighter background, and the position
+  in white, also at the end of the song. Nothing is drawn beyond the end.
+- Song zoom shows the whole range. Cycle zoom opens the focused lane and reduces
+  the others to one row.
+- `h` changed nothing in these two ranges: no fake stem is quiet enough to be
+  hidden. The tests cover hidden lanes.
+- A second start with a warm cache shows no progress.

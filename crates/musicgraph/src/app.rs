@@ -5,73 +5,28 @@ use std::time::Instant;
 
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use mg_core::{AudioBuffer, SAMPLE_RATE, Seconds, StemId};
+use mg_core::{AudioBuffer, BeatGrid, SAMPLE_RATE, Seconds, StemId};
 use mg_dsp::envelope::EnvelopePyramid;
 use mg_playback::{Backend, CpalBackend, Engine, NullBackend, PlaybackError, Track};
-use mg_tui::{CursorOverlay, EnvelopeWidget, LaneFrame, Theme, TimeAxis, TimeRuler};
+use mg_project::ProjectData;
+use mg_tui::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
+use crate::clock::Clock;
+use crate::lanes;
+use crate::views::{self, Lane, Scale, Scene, Strip, ViewCtx, Zoom, overview};
+
 /// The smallest terminal the program can use.
 const MIN_COLS: u16 = 100;
 const MIN_ROWS: u16 = 30;
 
-/// Part of a lane's height that its loudest sample fills.
-const HEADROOM: f32 = 0.95;
-
-/// Peak level below which a lane counts as silent (-60 dB). It is then drawn at
-/// its true size, because enlarging it would show only noise.
-const SILENT_PEAK: f32 = 0.001;
-
-/// How much of the song is on the screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Zoom {
-    /// The whole loaded range.
-    Song,
-}
-
-impl Zoom {
-    /// How far one press of an arrow key moves.
-    fn seek_step(self) -> Seconds {
-        match self {
-            Self::Song => 5.0,
-        }
-    }
-}
-
-/// One horizontal strip of the screen.
-struct Lane {
-    id: StemId,
-    title: &'static str,
-    envelope: EnvelopePyramid,
-    /// Amplitude at the top and bottom edge of the lane.
-    full_scale: f32,
-}
-
-impl Lane {
-    fn new(id: StemId, title: &'static str, audio: &AudioBuffer) -> Self {
-        let envelope =
-            EnvelopePyramid::from_interleaved(&audio.samples, audio.channels, audio.sample_rate);
-        let peak = envelope
-            .query(0.0, audio.duration(), 1)
-            .first()
-            .map_or(0.0, |(low, high)| high.max(-low));
-        let full_scale = if peak > SILENT_PEAK {
-            peak / HEADROOM
-        } else {
-            1.0
-        };
-        Self {
-            id,
-            title,
-            envelope,
-            full_scale,
-        }
-    }
-}
+/// The same at every zoom level. At the smallest width this leaves room for the
+/// state, the times of a song of 99 minutes and the zoom level.
+const HINTS: &str = "space play  ←/→ seek  ↑/↓ m s lane  123 +/- zoom  q quit ";
 
 /// The whole state of the program between two frames.
 ///
@@ -83,32 +38,48 @@ pub(crate) struct App {
     /// there.
     from: Seconds,
     transport: Transport,
+    /// The original recording, for the overview.
+    mix: EnvelopePyramid,
     lanes: Vec<Lane>,
-    /// Index of the lane that lane keys act on.
+    beats: Option<BeatGrid>,
+    /// Amplitude at the top and bottom edge of every lane.
+    full_scale: f32,
+    /// Index of the lane that lane keys act on. It is a shown one, if any is.
     focus: usize,
-    zoom: Zoom,
+    /// Lanes that are far quieter than the mix are shown too.
+    show_quiet: bool,
+    scale: Scale,
     theme: Theme,
     quit: bool,
 }
 
 impl App {
-    /// Shows `audio`, which `transport` plays, in a single lane.
+    /// Shows the stems of `project` and the loudness of `mix`, the recording they
+    /// were made from. `transport` plays them.
     pub(crate) fn new(
         song: String,
         from: Seconds,
-        audio: &AudioBuffer,
+        mix: &AudioBuffer,
+        mut project: ProjectData,
         transport: Transport,
     ) -> Self {
-        Self {
+        let lanes = lanes::lanes(&mut project, mix);
+        let mut app = Self {
             song,
             from,
             transport,
-            lanes: vec![Lane::new(StemId::Mix, "Mix", audio)],
+            mix: EnvelopePyramid::from_interleaved(&mix.samples, mix.channels, mix.sample_rate),
+            full_scale: lanes::full_scale(&lanes),
+            lanes: lanes.into_iter().map(Lane::new).collect(),
+            beats: project.beats,
             focus: 0,
-            zoom: Zoom::Song,
+            show_quiet: false,
+            scale: Scale::default(),
             theme: Theme::default(),
             quit: false,
-        }
+        };
+        app.keep_focus_visible();
+        app
     }
 
     /// Reacts to a key. Everything else, resizes included, needs no change of
@@ -133,13 +104,65 @@ impl App {
             self.quit |= code == KeyCode::Char('c');
             return;
         }
-        let step = self.zoom.seek_step();
+        let step = self.scale.seek_step();
         match code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char(' ') => self.transport.toggle(),
             KeyCode::Left => self.transport.seek_by(-step),
             KeyCode::Right => self.transport.seek_by(step),
+            KeyCode::Up => self.move_focus(false),
+            KeyCode::Down => self.move_focus(true),
+            KeyCode::Char('m') => self.with_focused(Transport::toggle_mute),
+            KeyCode::Char('s') => self.with_focused(Transport::toggle_solo),
+            KeyCode::Char('h') => {
+                self.show_quiet = !self.show_quiet;
+                self.keep_focus_visible();
+            }
+            KeyCode::Char('1') => self.scale.zoom = Zoom::Song,
+            KeyCode::Char('2') => self.scale.zoom = Zoom::Phrase,
+            KeyCode::Char('3') => self.scale.zoom = Zoom::Cycle,
+            // The same key without Shift on many keyboards.
+            KeyCode::Char('+' | '=') => self.scale.resize(true),
+            KeyCode::Char('-') => self.scale.resize(false),
             _ => {}
+        }
+    }
+
+    fn is_shown(&self, index: usize) -> bool {
+        let lane = self.lanes.get(index);
+        lane.is_some_and(|lane| self.show_quiet || !lane.data.quiet)
+    }
+
+    /// The lane that lane keys act on, if any is shown.
+    fn focused(&self) -> Option<StemId> {
+        self.is_shown(self.focus)
+            .then(|| self.lanes[self.focus].data.id)
+    }
+
+    fn with_focused(&mut self, change: fn(&mut Transport, StemId)) {
+        if let Some(id) = self.focused() {
+            change(&mut self.transport, id);
+        }
+    }
+
+    /// Moves the focus to the next shown lane, if there is one in that direction.
+    fn move_focus(&mut self, down: bool) {
+        let next = if down {
+            (self.focus + 1..self.lanes.len()).find(|&i| self.is_shown(i))
+        } else {
+            (0..self.focus).rev().find(|&i| self.is_shown(i))
+        };
+        self.focus = next.unwrap_or(self.focus);
+    }
+
+    /// Moves the focus away from a lane that is hidden: down, or else up.
+    fn keep_focus_visible(&mut self) {
+        if !self.is_shown(self.focus) {
+            let before = self.focus;
+            self.move_focus(true);
+            if self.focus == before {
+                self.move_focus(false);
+            }
         }
     }
 
@@ -167,13 +190,6 @@ impl App {
         }
     }
 
-    /// The time range on the screen.
-    fn visible(&self) -> TimeAxis {
-        match self.zoom {
-            Zoom::Song => TimeAxis::new(0.0, self.transport.duration()),
-        }
-    }
-
     /// Draws one frame, at any size.
     pub(crate) fn render(&self, frame: &mut Frame<'_>) {
         let area = frame.area();
@@ -181,7 +197,7 @@ impl App {
             self.render_too_small(frame);
             return;
         }
-        let [header, ruler, lanes, status] = Layout::vertical([
+        let [header, overview, lanes, status] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -190,21 +206,31 @@ impl App {
         .areas(area);
         self.render_header(frame, header);
 
-        let axis = self.visible();
-        // The columns that every lane uses for its plot.
-        let plot = LaneFrame::inner(lanes);
-        let ruler = Rect {
-            x: plot.x,
-            width: plot.width,
-            ..ruler
+        // The columns that every plot, the ruler and the overview use.
+        let overview = views::plot_columns(overview);
+        let scene = Scene {
+            scale: self.scale,
+            cursor: self.transport.shown(),
+            duration: self.transport.duration(),
+            focus: self.focused(),
+            full_scale: self.full_scale,
+            theme: &self.theme,
+            beats: self.beats.as_ref(),
         };
-        frame.render_widget(TimeRuler::new(axis, &self.theme), ruler);
-        self.render_cursor(frame, axis, ruler);
-
-        let areas = Layout::vertical(self.lanes.iter().map(|_| Constraint::Fill(1))).split(lanes);
-        for (index, (lane, area)) in self.lanes.iter().zip(areas.iter()).enumerate() {
-            self.render_lane(frame, axis, lane, index == self.focus, *area);
-        }
+        let ctx = ViewCtx::new(&scene, overview.width);
+        overview::render(frame, overview, &ctx, &self.mix);
+        let shown: Vec<_> = (0..self.lanes.len())
+            .filter(|&index| self.is_shown(index))
+            .map(|index| {
+                let lane = &self.lanes[index];
+                Strip {
+                    lane,
+                    muted: self.transport.engine.is_muted(lane.data.id),
+                    soloed: self.transport.engine.is_soloed(lane.data.id),
+                }
+            })
+            .collect();
+        views::render(frame, lanes, &ctx, &shown);
         self.render_status(frame, status);
     }
 
@@ -237,38 +263,14 @@ impl App {
             let from = format!("  from {}", format_time(self.from));
             song.push(from.fg(self.theme.dim));
         }
+        let hidden = self.lanes.len() - (0..self.lanes.len()).filter(|&i| self.is_shown(i)).count();
+        if hidden > 0 {
+            let lanes = if hidden == 1 { "lane" } else { "lanes" };
+            let hidden = format!("  {hidden} quiet {lanes} hidden, h shows");
+            song.push(hidden.fg(self.theme.dim));
+        }
         frame.render_widget(Line::from(song), left);
         frame.render_widget(notice, right);
-    }
-
-    fn render_lane(
-        &self,
-        frame: &mut Frame<'_>,
-        axis: TimeAxis,
-        lane: &Lane,
-        focused: bool,
-        area: Rect,
-    ) {
-        let color = self.theme.stem(lane.id);
-        frame.render_widget(
-            LaneFrame::new(lane.title, color, &self.theme).focused(focused),
-            area,
-        );
-        let plot = LaneFrame::inner(area);
-        // Two columns of dots fit in a cell.
-        let columns = lane
-            .envelope
-            .query(axis.t0, axis.t1, usize::from(plot.width) * 2);
-        frame.render_widget(
-            EnvelopeWidget::new(&columns, color).full_scale(lane.full_scale),
-            plot,
-        );
-        self.render_cursor(frame, axis, plot);
-    }
-
-    fn render_cursor(&self, frame: &mut Frame<'_>, axis: TimeAxis, area: Rect) {
-        let cursor = CursorOverlay::new(axis, self.transport.position(), &self.theme);
-        frame.render_widget(cursor, area);
     }
 
     fn render_status(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -279,18 +281,18 @@ impl App {
         };
         let time = format!(
             " {} / {}",
-            format_time(self.transport.position()),
+            format_time(self.transport.shown()),
             format_time(self.transport.duration())
         );
-        let step = self.zoom.seek_step();
-        let hints = format!("space play/pause   ←/→ seek {step} s   q quit ");
+        let zoom = format!("  {}", self.scale.label());
         let [left, right] = Layout::horizontal([
             Constraint::Fill(1),
-            Constraint::Length(Line::from(hints.as_str()).width() as u16),
+            Constraint::Length(Line::from(HINTS).width() as u16),
         ])
         .areas(area);
-        frame.render_widget(Line::from(vec![state, time.fg(self.theme.text)]), left);
-        frame.render_widget(hints.fg(self.theme.dim), right);
+        let line = vec![state, time.fg(self.theme.text), zoom.fg(self.theme.bar)];
+        frame.render_widget(Line::from(line), left);
+        frame.render_widget(HINTS.fg(self.theme.dim), right);
     }
 }
 
@@ -301,11 +303,34 @@ fn format_time(t: Seconds) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
+/// The recording and its stems, which the engine plays in its place as soon as
+/// one of them is muted or soloed.
+#[derive(Clone)]
+pub(crate) struct Audio {
+    mix: Arc<AudioBuffer>,
+    stems: Vec<Track>,
+}
+
+impl Audio {
+    pub(crate) fn new(mix: Arc<AudioBuffer>, project: &ProjectData) -> Self {
+        let track = |(&id, audio): (_, &Arc<_>)| Track {
+            id,
+            audio: Arc::clone(audio),
+        };
+        Self {
+            mix,
+            stems: project.stems.iter().map(track).collect(),
+        }
+    }
+}
+
 /// Plays the song, on a sound device or silently in real time.
 pub(crate) struct Transport {
     engine: Engine,
     /// Kept to go on without a device if it fails.
-    audio: Arc<AudioBuffer>,
+    audio: Audio,
+    /// Smooths the clock of a device.
+    clock: Clock,
     /// Set when no device is used.
     silent: Option<SilentClock>,
     /// Why there is no sound although it was wanted.
@@ -335,19 +360,20 @@ impl SilentClock {
 
 impl Transport {
     /// Plays on the default sound device, or silently if that fails.
-    pub(crate) fn open(audio: Arc<AudioBuffer>, now: Instant) -> Result<Self, PlaybackError> {
+    pub(crate) fn open(audio: Audio, now: Instant) -> Result<Self, PlaybackError> {
         Self::on(CpalBackend::new(), audio, now)
     }
 
     fn on(
         backend: impl Backend + 'static,
-        audio: Arc<AudioBuffer>,
+        audio: Audio,
         now: Instant,
     ) -> Result<Self, PlaybackError> {
         match engine(backend, &audio) {
             Ok(engine) => Ok(Self {
                 engine,
                 audio,
+                clock: Clock::new(0.0, now),
                 silent: None,
                 problem: None,
                 started: false,
@@ -361,11 +387,7 @@ impl Transport {
     }
 
     /// Plays silently from `now` on. With `record`, everything is kept.
-    pub(crate) fn silent(
-        audio: Arc<AudioBuffer>,
-        record: bool,
-        now: Instant,
-    ) -> Result<Self, PlaybackError> {
+    pub(crate) fn silent(audio: Audio, record: bool, now: Instant) -> Result<Self, PlaybackError> {
         let mut output = NullBackend::new();
         if record {
             output = output.with_capture();
@@ -373,6 +395,7 @@ impl Transport {
         Ok(Self {
             engine: engine(output.clone(), &audio)?,
             audio,
+            clock: Clock::new(0.0, now),
             silent: Some(SilentClock {
                 output,
                 started: now,
@@ -389,14 +412,19 @@ impl Transport {
             clock.advance(now);
         } else if let Some(e) = self.engine.take_error() {
             let (position, playing) = (self.position(), self.is_playing());
-            *self = Self::silent(self.audio.clone(), false, now)?;
+            let old = std::mem::replace(self, Self::silent(self.audio.clone(), false, now)?);
             self.problem = Some(no_sound(&e));
+            for Track { id, .. } in &old.audio.stems {
+                self.engine.set_mute(*id, old.engine.is_muted(*id));
+                self.engine.set_solo(*id, old.engine.is_soloed(*id));
+            }
             self.engine.seek(position);
             self.started = playing;
             if playing {
                 self.engine.play();
             }
         }
+        self.clock.tick(now, self.position(), self.is_playing());
         Ok(())
     }
 
@@ -408,7 +436,7 @@ impl Transport {
             return;
         }
         if self.started || self.position() >= self.duration() {
-            self.engine.seek(0.0);
+            self.seek(0.0);
         }
         self.engine.play();
         self.started = true;
@@ -416,17 +444,40 @@ impl Transport {
 
     /// Moves by `delta`, but not beyond either end.
     fn seek_by(&mut self, delta: Seconds) {
-        self.engine.seek(self.position() + delta);
+        self.seek(self.position() + delta);
         // After the end this leaves the engine paused somewhere else.
         self.started = self.is_playing();
+    }
+
+    fn seek(&mut self, t: Seconds) {
+        self.engine.seek(t);
+        self.clock.jump(self.position());
+    }
+
+    fn toggle_mute(&mut self, stem: StemId) {
+        self.engine.set_mute(stem, !self.engine.is_muted(stem));
+    }
+
+    fn toggle_solo(&mut self, stem: StemId) {
+        self.engine.set_solo(stem, !self.engine.is_soloed(stem));
     }
 
     fn is_playing(&self) -> bool {
         self.engine.is_playing()
     }
 
+    /// The audio clock. Seeks start from here.
     fn position(&self) -> Seconds {
         self.engine.position()
+    }
+
+    /// The position to show. The silent clock moves evenly by itself.
+    fn shown(&self) -> Seconds {
+        if self.silent.is_some() {
+            self.position()
+        } else {
+            self.clock.position().clamp(0.0, self.duration())
+        }
     }
 
     fn duration(&self) -> Seconds {
@@ -434,15 +485,8 @@ impl Transport {
     }
 }
 
-fn engine(
-    backend: impl Backend + 'static,
-    audio: &Arc<AudioBuffer>,
-) -> Result<Engine, PlaybackError> {
-    let mix = Track {
-        id: StemId::Mix,
-        audio: audio.clone(),
-    };
-    Engine::new(backend, None, vec![mix])
+fn engine(backend: impl Backend + 'static, audio: &Audio) -> Result<Engine, PlaybackError> {
+    Engine::new(backend, Some(audio.mix.clone()), audio.stems.clone())
 }
 
 fn no_sound(e: &PlaybackError) -> String {
@@ -451,29 +495,59 @@ fn no_sound(e: &PlaybackError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, HashSet};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use mg_core::testsignal::{click_track, sine, white_noise};
+    use mg_core::testsignal::{click_track, kick, sine, white_noise};
     use mg_playback::RenderFn;
-    use mg_tui::ColorDepth;
+    use mg_project::{Cache, FakeSeparator, Request, StemSource};
+    use mg_tui::{ColorDepth, EnvelopeWidget};
     use proptest::prelude::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
 
     use super::*;
+    use crate::lanes::HEADROOM;
 
     fn mono(samples: Vec<f32>) -> Arc<AudioBuffer> {
         Arc::new(AudioBuffer::new(SAMPLE_RATE, 1, samples))
     }
 
+    fn project(stems: &[(StemId, &Arc<AudioBuffer>)]) -> ProjectData {
+        ProjectData {
+            source: "song.wav".into(),
+            range: (0.0, f64::INFINITY),
+            model: "test".into(),
+            stems: stems.iter().map(|&(id, a)| (id, a.clone())).collect(),
+            pitch: BTreeMap::new(),
+            beats: None,
+            drums: None,
+            chords: None,
+        }
+    }
+
+    /// A project whose only stem is the whole song.
+    fn one_stem(audio: &Arc<AudioBuffer>) -> ProjectData {
+        project(&[(StemId::Other, audio)])
+    }
+
+    /// What plays a song that is its own only stem.
+    fn sound(audio: &Arc<AudioBuffer>) -> Audio {
+        Audio::new(audio.clone(), &one_stem(audio))
+    }
+
+    fn app_on(audio: &Arc<AudioBuffer>, transport: Transport) -> App {
+        App::new("song.wav".into(), 0.0, audio, one_stem(audio), transport)
+    }
+
     /// An app on the silent backend, and the time it was started.
     fn app(audio: &Arc<AudioBuffer>) -> (App, Instant) {
         let now = Instant::now();
-        let transport = Transport::silent(audio.clone(), false, now).unwrap();
-        (App::new("song.wav".into(), 0.0, audio, transport), now)
+        let transport = Transport::silent(sound(audio), false, now).unwrap();
+        (app_on(audio, transport), now)
     }
 
     fn ten_seconds() -> Arc<AudioBuffer> {
@@ -518,6 +592,7 @@ mod tests {
     #[test]
     fn after_two_seconds_the_cursor_is_at_two_seconds() {
         let (mut app, start) = app(&ten_seconds());
+        press(&mut app, KeyCode::Char('1'));
         press(&mut app, SPACE);
         app.tick(after(start, 2.0)).unwrap();
         assert_eq!(app.transport.position(), 2.0);
@@ -525,13 +600,13 @@ mod tests {
         let screen = draw(&app, 100, 30);
         insta::assert_snapshot!("two_seconds_100x30", screen);
         // 99 columns, after the bar on the left, show ten seconds: 2 s falls into
-        // the twentieth. Rows 1 and 3 to 28 hold the ruler and the plot.
-        for y in [1, 3, 15, 28] {
+        // the twentieth. Rows 2 and 4 to 28 hold the ruler and the plot.
+        for y in [2, 4, 16, 28] {
             assert_eq!(cursor_columns(&screen, y), [20], "row {y}");
         }
         // So does the tick of the ruler.
-        assert!(row(&screen, 1).contains("│0:02"), "{}", row(&screen, 1));
-        assert_eq!(row(&screen, 1).chars().position(|c| c == '2'), Some(24));
+        assert!(row(&screen, 2).contains("│0:02"), "{}", row(&screen, 2));
+        assert_eq!(row(&screen, 2).chars().position(|c| c == '2'), Some(24));
     }
 
     #[test]
@@ -555,6 +630,7 @@ mod tests {
     #[test]
     fn arrows_seek_five_seconds_within_the_song() {
         let (mut app, start) = app(&mono(vec![0.1; 12 * 44_100]));
+        press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Right);
         assert_eq!(app.transport.position(), 5.0);
         // Two presses within one frame count twice.
@@ -579,6 +655,7 @@ mod tests {
     #[test]
     fn playing_stops_at_the_end_and_starts_over() {
         let (mut app, start) = app(&ten_seconds());
+        press(&mut app, KeyCode::Char('1'));
         press(&mut app, SPACE);
         app.tick(after(start, 11.0)).unwrap();
         assert_eq!(app.transport.position(), 10.0);
@@ -637,9 +714,9 @@ mod tests {
             let screen = draw(&app, width, height).to_string();
             assert!(screen.contains("terminal too small"), "{screen}");
             assert!(screen.contains(&format!("{width}×{height}, needs 100×30")));
-            assert!(!screen.contains("Mix"));
+            assert!(!screen.contains("Other"));
         }
-        assert!(draw(&app, 100, 30).to_string().contains("▸Mix"));
+        assert!(draw(&app, 100, 30).to_string().contains("▸Other"));
         for (width, height) in [(0, 0), (1, 1), (5, 50), (300, 1)] {
             draw(&app, width, height);
         }
@@ -650,8 +727,8 @@ mod tests {
         let audio = ten_seconds();
         let now = Instant::now();
         let app = |song: &str, from| {
-            let transport = Transport::silent(audio.clone(), false, now).unwrap();
-            App::new(song.into(), from, &audio, transport)
+            let transport = Transport::silent(sound(&audio), false, now).unwrap();
+            App::new(song.into(), from, &audio, one_stem(&audio), transport)
         };
         let header = |app: &App| row(&draw(app, 100, 30), 0);
         assert_eq!(header(&app("a b.mp3", 0.0)).trim(), "a b.mp3");
@@ -683,36 +760,37 @@ mod tests {
 
     /// Rows of the plot in which the envelope draws something.
     fn envelope_rows(audio: &Arc<AudioBuffer>) -> Vec<u16> {
-        let (app, _) = app(audio);
+        let (mut app, _) = app(audio);
+        press(&mut app, KeyCode::Char('1'));
         let screen = draw(&app, 100, 30);
-        (3..29)
+        (4..29)
             .filter(|&y| row(&screen, y).chars().skip(1).any(|c| c != ' '))
             .collect()
     }
 
     #[test]
     fn the_envelope_fills_the_lane_unless_the_song_is_silent() {
-        // Rows 3 to 28. Quiet and overloud songs look the same.
+        // Rows 4 to 28. Quiet and overloud songs look the same.
         for level in [0.01, 0.5, 1.3] {
             let rows = envelope_rows(&mono(sine(440.0, level, 1.0)));
-            assert_eq!(rows, (3..29).collect::<Vec<_>>(), "{level}");
+            assert_eq!(rows, (4..29).collect::<Vec<_>>(), "{level}");
         }
         for samples in [vec![0.0; 44_100], sine(440.0, 0.000_5, 1.0), vec![0.0]] {
-            assert_eq!(envelope_rows(&mono(samples)), [15, 16]);
+            assert_eq!(envelope_rows(&mono(samples)), [16]);
         }
     }
 
     #[test]
     fn a_dc_offset_is_scaled_by_its_larger_side() {
-        let lane = |x: f32| Lane::new(StemId::Mix, "Mix", &mono(vec![x; 1_000]));
-        assert!((lane(-0.5).full_scale - 0.5 / HEADROOM).abs() < 1e-6);
-        assert!((lane(0.5).full_scale - 0.5 / HEADROOM).abs() < 1e-6);
+        let app = |x: f32| app(&mono(vec![x; 1_000])).0;
+        assert!((app(-0.5).full_scale - 0.5 / HEADROOM).abs() < 1e-6);
+        assert!((app(0.5).full_scale - 0.5 / HEADROOM).abs() < 1e-6);
     }
 
     /// Stereo audio with these two channels.
-    fn stereo(left: &[f32], right: &[f32]) -> AudioBuffer {
+    fn stereo(left: &[f32], right: &[f32]) -> Arc<AudioBuffer> {
         let samples = left.iter().zip(right).flat_map(|(&l, &r)| [l, r]);
-        AudioBuffer::new(SAMPLE_RATE, 2, samples.collect())
+        Arc::new(AudioBuffer::new(SAMPLE_RATE, 2, samples.collect()))
     }
 
     #[test]
@@ -720,7 +798,7 @@ mod tests {
         let tone = sine(441.0, 0.5, 1.0);
         let scaled = |gain: f32| tone.iter().map(|x| x * gain).collect::<Vec<_>>();
         let silence = vec![0.0; tone.len()];
-        let expected = Lane::new(StemId::Mix, "Mix", &mono(tone.clone()));
+        let (expected, _) = app(&mono(tone.clone()));
         assert!((expected.full_scale - 0.5 / HEADROOM).abs() < 1e-4);
         for (name, audio) in [
             ("equal", stereo(&tone, &tone)),
@@ -728,14 +806,14 @@ mod tests {
             ("left only", stereo(&tone, &silence)),
             ("right only", stereo(&silence, &tone)),
         ] {
-            let lane = Lane::new(StemId::Mix, "Mix", &audio);
+            let (app, _) = app(&audio);
             assert!(
-                (lane.full_scale - expected.full_scale).abs() < 1e-6,
+                (app.full_scale - expected.full_scale).abs() < 1e-6,
                 "{name}"
             );
             // Each column spans many periods, so its ends are the peaks.
-            let columns = lane.envelope.query(0.0, 1.0, 50);
-            for (a, b) in columns.iter().zip(expected.envelope.query(0.0, 1.0, 50)) {
+            let columns = |app: &App| app.lanes[0].data.envelope.query(0.0, 1.0, 50);
+            for (a, b) in columns(&app).iter().zip(columns(&expected)) {
                 assert!(
                     (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
                     "{name}"
@@ -780,8 +858,8 @@ mod tests {
     fn without_a_device_the_song_plays_silently() {
         let audio = ten_seconds();
         let start = Instant::now();
-        let transport = Transport::on(Device::new(false), audio.clone(), start).unwrap();
-        let mut app = App::new("song.wav".into(), 0.0, &audio, transport);
+        let transport = Transport::on(Device::new(false), sound(&audio), start).unwrap();
+        let mut app = app_on(&audio, transport);
         assert_eq!(app.notice(), Some("no sound: no audio output device found"));
         let header = row(&draw(&app, 100, 30), 0);
         assert!(header.contains("no sound: no audio output device found"));
@@ -798,8 +876,9 @@ mod tests {
             let start = Instant::now();
             let device = Device::new(true);
             let (unplugged, output) = (device.unplugged.clone(), device.output.clone());
-            let transport = Transport::on(device, audio.clone(), start).unwrap();
-            let mut app = App::new("song.wav".into(), 0.0, &audio, transport);
+            let transport = Transport::on(device, sound(&audio), start).unwrap();
+            let mut app = app_on(&audio, transport);
+            press(&mut app, KeyCode::Char('1'));
             press(&mut app, KeyCode::Right);
             if playing {
                 press(&mut app, SPACE);
@@ -849,8 +928,9 @@ mod tests {
     fn space_works_while_the_last_sound_is_still_on_its_way() {
         let audio = mono(vec![0.1; 6 * 44_100]);
         let device = SlowDevice::default();
-        let transport = Transport::on(device.clone(), audio.clone(), Instant::now()).unwrap();
-        let mut app = App::new("song.wav".into(), 0.0, &audio, transport);
+        let transport = Transport::on(device.clone(), sound(&audio), Instant::now()).unwrap();
+        let mut app = app_on(&audio, transport);
+        press(&mut app, KeyCode::Char('1'));
         let ending = |app: &App| {
             assert!(!app.transport.is_playing());
             let position = app.transport.position();
@@ -887,8 +967,8 @@ mod tests {
     fn records_what_was_played_and_the_pauses() {
         let audio = mono(sine(440.0, 0.5, 10.0));
         let start = Instant::now();
-        let transport = Transport::silent(audio.clone(), true, start).unwrap();
-        let mut app = App::new("song.wav".into(), 0.0, &audio, transport);
+        let transport = Transport::silent(sound(&audio), true, start).unwrap();
+        let mut app = app_on(&audio, transport);
         app.tick(after(start, 1.0)).unwrap();
         press(&mut app, SPACE);
         app.tick(after(start, 2.0)).unwrap();
@@ -919,6 +999,674 @@ mod tests {
         assert!(per_frame.as_micros() < 5_000, "{per_frame:?} per frame");
     }
 
+    // The width of the plot is 99 columns at 100, and 159 at 160.
+    const MINIMUM: (u16, u16) = (100, 30);
+    const USUAL: (u16, u16) = (160, 45);
+
+    /// The first row of the first lane's plot, and the overview's row.
+    const PLOT: u16 = 4;
+    const OVERVIEW: u16 = 1;
+
+    fn app_with(mix: &Arc<AudioBuffer>, stems: &[(StemId, &Arc<AudioBuffer>)]) -> (App, Instant) {
+        let now = Instant::now();
+        let project = project(stems);
+        let transport = Transport::silent(Audio::new(mix.clone(), &project), false, now).unwrap();
+        (
+            App::new("song.wav".into(), 0.0, mix, project, transport),
+            now,
+        )
+    }
+
+    /// A stereo song whose vocals, drums and bass differ, and its app.
+    fn trio(seconds: f64) -> (App, Instant) {
+        let vocals = mono(sine(440.0, 0.4, seconds));
+        let drums = mono(click_track(120.0, seconds));
+        let bass = mono(sine(110.0, 0.2, seconds));
+        let mix = mono(
+            (0..vocals.samples.len())
+                .map(|i| vocals.samples[i] + drums.samples[i] + bass.samples[i])
+                .collect(),
+        );
+        app_with(
+            &mix,
+            &[
+                (StemId::Drums, &drums),
+                (StemId::Bass, &bass),
+                (StemId::Vocals, &vocals),
+            ],
+        )
+    }
+
+    fn titles(screen: &TestBackend) -> Vec<String> {
+        let rows = (3..screen.buffer().area.height - 1).map(|y| row(screen, y));
+        rows.filter(|row| row.starts_with("▌ ") || row.starts_with("▌▸"))
+            .map(|row| row[3..].trim_start_matches('▸').trim_start().to_owned())
+            .filter_map(|row| row.split("  ").next().map(str::to_owned))
+            .filter(|title| title.starts_with(char::is_alphabetic))
+            .collect()
+    }
+
+    /// The plot of a single lane as text, without the cursor.
+    fn picture(screen: &TestBackend) -> Vec<String> {
+        let rows = screen.buffer().area.height;
+        (PLOT..rows - 1).map(|y| row(screen, y)).collect()
+    }
+
+    /// For each column of dots in the plot of a single lane, the number of dots
+    /// from the centre line upwards.
+    fn heights(screen: &TestBackend) -> Vec<usize> {
+        let rows = picture(screen);
+        let dots = rows.len() * 4;
+        let width = usize::from(screen.buffer().area.width);
+        let is_set = |x: usize, y: usize| {
+            let symbol = rows[y / 4].chars().nth(x / 2 + 1).unwrap();
+            let bits = (symbol as u32).saturating_sub(0x2800);
+            let places = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+            bits & places[y % 4][x % 2] != 0
+        };
+        (0..(width - 1) * 2)
+            .map(|x| (0..dots / 2).filter(|&y| is_set(x, y)).count())
+            .collect()
+    }
+
+    /// A kick every half second.
+    fn kicks(seconds: usize) -> Arc<AudioBuffer> {
+        let mut samples = vec![0.0; seconds * 44_100];
+        for hit in samples.chunks_mut(22_050) {
+            for (sample, kick) in hit.iter_mut().zip(kick()) {
+                *sample = kick;
+            }
+        }
+        mono(samples)
+    }
+
+    /// Two seconds of samples that all have the same size.
+    fn square(level: f32) -> Vec<f32> {
+        (0..88_200)
+            .map(|i| if i % 2 == 0 { level } else { -level })
+            .collect()
+    }
+
+    /// Two seconds with the same peaks as `square(0.8)` and a quarter of its RMS:
+    /// two of 64 samples are as large.
+    fn sparse() -> Vec<f32> {
+        let small = ((0.04 * 64.0 - 2.0 * 0.64) / 62.0_f32).sqrt();
+        let level = |i: usize| if i % 64 < 2 { 0.8 } else { small };
+        (0..88_200)
+            .map(|i| if i % 2 == 0 { level(i) } else { -level(i) })
+            .collect()
+    }
+
+    #[test]
+    fn each_zoom_level_has_its_picture() {
+        for (key, name) in [('1', "song"), ('2', "phrase"), ('3', "cycle")] {
+            let (mut app, start) = trio(20.0);
+            press(&mut app, KeyCode::Char(key));
+            press(&mut app, KeyCode::Down);
+            press(&mut app, SPACE);
+            app.tick(after(start, 8.02)).unwrap();
+            let screen = draw(&app, 100, 30);
+            insta::assert_snapshot!(format!("{name}_100x30"), screen);
+        }
+    }
+
+    #[test]
+    fn phrase_zoom_shows_nothing_outside_the_song() {
+        for (seconds, position, name) in [
+            (20.0, 0.0, "start"),
+            (20.0, 9.7, "middle"),
+            (20.0, 20.0, "end"),
+            (1.0, 0.4, "short"),
+        ] {
+            let (mut app, _) = trio(seconds);
+            app.transport.seek(position);
+            let screen = draw(&app, 100, 30);
+            insta::assert_snapshot!(format!("phrase_{name}_100x30"), screen);
+
+            // 6 s in 99 columns, of which 33 are before the position.
+            let start = 34.0 - (position / 6.0 * 99.0 + 1e-6_f64).floor();
+            let song = start..start + (seconds / 6.0 * 99.0 - 1e-6_f64).ceil();
+            for y in 2..29 {
+                if y == 2 || !row(&screen, y).contains("not implemented") {
+                    assert_eq!(cursor_columns(&screen, y), [34], "{name} {y}");
+                    for (x, c) in row(&screen, y).chars().enumerate().skip(1) {
+                        if !song.contains(&(x as f64)) {
+                            assert_eq!(c, ' ', "{name} {x} {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lanes_are_in_order_and_the_focus_moves_through_them() {
+        let (mut app, _) = trio(1.0);
+        let focus = |app: &App| {
+            let screen = draw(app, 100, 30);
+            assert_eq!(titles(&screen), ["Vocals", "Bass", "Drums"]);
+            let marked = (3..29).find_map(|y| {
+                let row = row(&screen, y);
+                Some(row.strip_prefix("▌▸")?.split(' ').next()?.to_owned())
+            });
+            marked.unwrap()
+        };
+        assert_eq!(focus(&app), "Vocals");
+        for (code, title) in [
+            (KeyCode::Up, "Vocals"),
+            (KeyCode::Down, "Bass"),
+            (KeyCode::Down, "Drums"),
+            (KeyCode::Down, "Drums"),
+            (KeyCode::Up, "Bass"),
+        ] {
+            press(&mut app, code);
+            assert_eq!(focus(&app), title);
+        }
+    }
+
+    #[test]
+    fn mute_and_solo_reach_the_engine_and_the_badges() {
+        let (mut app, _) = trio(1.0);
+        press(&mut app, KeyCode::Down);
+        let state = |app: &App| {
+            let ids = [StemId::Vocals, StemId::Bass, StemId::Drums];
+            let engine = &app.transport.engine;
+            let set = ids.map(|id| (engine.is_muted(id), engine.is_soloed(id)));
+            // Titles without the readouts.
+            let titles = titles(&draw(app, 100, 30));
+            (set, titles)
+        };
+        let off = (false, false);
+        for (key, bass, title) in [
+            ('m', (true, false), "Bass [M]"),
+            ('s', (true, true), "Bass [M] [S]"),
+            ('m', (false, true), "Bass [S]"),
+            ('s', off, "Bass"),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            let expected = [off, bass, off];
+            assert_eq!(state(&app).0, expected);
+            assert_eq!(state(&app).1, ["Vocals", title, "Drums"]);
+        }
+    }
+
+    #[test]
+    fn quiet_lanes_are_hidden_until_asked_for() {
+        let loud = mono(sine(440.0, 0.5, 1.0));
+        let quiet = mono(sine(440.0, 0.001, 1.0));
+        let stems = [
+            (StemId::Vocals, &quiet),
+            (StemId::Bass, &loud),
+            (StemId::Drums, &loud),
+            (StemId::Other, &quiet),
+        ];
+        let (mut app, _) = app_with(&loud, &stems);
+        let header = |app: &App| row(&draw(app, 100, 30), 0).trim().to_owned();
+        assert_eq!(titles(&draw(&app, 100, 30)), ["Bass", "Drums"]);
+        assert_eq!(app.focused(), Some(StemId::Bass));
+        assert_eq!(header(&app), "song.wav  2 quiet lanes hidden, h shows");
+        // The focus skips hidden lanes and never leaves the shown ones.
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.focused(), Some(StemId::Bass));
+
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(
+            titles(&draw(&app, 100, 30)),
+            ["Vocals", "Bass", "Drums", "Other"]
+        );
+        assert_eq!(header(&app), "song.wav");
+        assert_eq!(app.focused(), Some(StemId::Bass));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.focused(), Some(StemId::Other));
+        // Its lane goes, and nothing is below it.
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.focused(), Some(StemId::Drums));
+
+        let (app, _) = app_with(&loud, &[(StemId::Bass, &loud), (StemId::Other, &quiet)]);
+        assert_eq!(header(&app), "song.wav  1 quiet lane hidden, h shows");
+    }
+
+    #[test]
+    fn with_every_lane_hidden_lane_keys_do_nothing() {
+        let loud = mono(sine(440.0, 0.5, 1.0));
+        let quiet = mono(sine(440.0, 0.001, 1.0));
+        let (mut app, _) = app_with(&loud, &[(StemId::Bass, &quiet), (StemId::Other, &quiet)]);
+        assert_eq!(app.focused(), None);
+        for code in ['m', 's', '3'].map(KeyCode::Char) {
+            press(&mut app, code);
+            draw(&app, 100, 30);
+        }
+        assert!(!app.transport.engine.is_muted(StemId::Bass));
+        assert!(!app.transport.engine.is_soloed(StemId::Bass));
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.focused(), Some(StemId::Bass));
+    }
+
+    #[test]
+    fn another_window_length_keeps_the_cursor_in_place() {
+        let (mut app, _) = trio(30.0);
+        app.transport.seek(12.3);
+        let mut seen = Vec::new();
+        for key in ['+', '=', '+', '-', '-', '-', '-'] {
+            press(&mut app, KeyCode::Char(key));
+            let screen = draw(&app, 100, 30);
+            assert_eq!(cursor_columns(&screen, PLOT), [34]);
+            let status = row(&screen, 29);
+            assert!(status.contains("0:12.3 / 0:30.0  Phrase"), "{status}");
+            let length = status.split("Phrase ").nth(1).unwrap();
+            seen.push(length.split(" s").next().unwrap().to_owned());
+        }
+        assert_eq!(seen, ["10", "15", "20", "15", "10", "6", "4"]);
+    }
+
+    #[test]
+    fn arrows_follow_the_zoom_level() {
+        let (mut app, _) = trio(30.0);
+        for (key, step) in [('1', 5.0), ('2', 3.0), ('3', 0.02)] {
+            app.transport.seek(10.0);
+            press(&mut app, KeyCode::Char(key));
+            press(&mut app, KeyCode::Right);
+            let moved = app.transport.position() - 10.0;
+            assert!((moved - step).abs() < 1e-4, "{key}: {moved}");
+            press(&mut app, KeyCode::Left);
+            assert!((app.transport.position() - 10.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn a_kick_track_scrolls_smoothly_past_the_cursor() {
+        for (width, height) in [MINIMUM, USUAL] {
+            let (mut app, start) = app(&kicks(10));
+            press(&mut app, SPACE);
+            let mut pictures = HashSet::new();
+            let cursor = (width - 1) / 3 + 1;
+            for frame in 0..=30 {
+                app.tick(after(start, f64::from(frame) / 30.0)).unwrap();
+                let screen = draw(&app, width, height);
+                assert_eq!(cursor_columns(&screen, PLOT + 5), [cursor]);
+                pictures.insert(picture(&screen));
+            }
+            assert!(pictures.len() >= 15, "{} at {width}", pictures.len());
+        }
+    }
+
+    #[test]
+    fn neighbouring_kicks_are_apart() {
+        let (mut app, start) = app(&kicks(10));
+        press(&mut app, SPACE);
+        for frame in 0..=30 {
+            app.tick(after(start, 3.0 + f64::from(frame) / 30.0))
+                .unwrap();
+            // The taller of the two dots in a cell.
+            let heights = heights(&draw(&app, 100, 30));
+            let cells: Vec<_> = heights.chunks(2).map(|c| c[0].max(c[1])).collect();
+            let hit = *cells.iter().max().unwrap();
+            assert!(hit > 40);
+            // Runs of low columns between hits, without those at the edges.
+            let shown: String = cells
+                .iter()
+                .map(|&h| if h * 4 < hit { '.' } else { '#' })
+                .collect();
+            let gaps: Vec<_> = shown
+                .trim_matches('.')
+                .split('#')
+                .filter(|gap| !gap.is_empty())
+                .collect();
+            assert!((10..=12).contains(&gaps.len()), "{shown}");
+            assert!(gaps.iter().all(|gap| gap.len() >= 3), "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_body_shows_average_loudness_and_the_peaks_stay() {
+        let (mut app, _) = app(&mono([square(0.8), sparse()].concat()));
+        press(&mut app, KeyCode::Char('1'));
+        let screen = draw(&app, 100, 30);
+        // Away from the seam: 198 columns of dots show 4 s.
+        let peaks = heights(&screen);
+        assert!(
+            peaks[..97]
+                .iter()
+                .chain(&peaks[101..])
+                .all(|&h| h.abs_diff(peaks[0]) <= 1)
+        );
+        assert!((46..=49).contains(&peaks[0]), "{}", peaks[0]);
+
+        // The peaks fill the cell in which the body ends, so its height is
+        // measured on a drawing without them.
+        let lane = &app.lanes[0].data;
+        let rms = lane.envelope.query_rms(0.0, 4.0, 198);
+        let nothing = [(f32::NAN, f32::NAN)];
+        let body = EnvelopeWidget::new(&nothing, Color::White)
+            .full_scale(app.full_scale)
+            .body(&rms);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| frame.render_widget(body, Rect::new(1, PLOT, 99, 25)))
+            .unwrap();
+        let body = heights(terminal.backend());
+        let (loud, quiet) = (body[20], body[180]);
+        assert!(loud >= 46, "{loud}");
+        assert!(
+            (quiet as f64 - loud as f64 / 4.0).abs() <= 1.0,
+            "{quiet} {loud}"
+        );
+
+        // On the screen the cells up to that height have the full colour.
+        let solid = app.theme.stem(StemId::Other);
+        let rows = |x: u16| {
+            (PLOT..29)
+                .filter(|&y| screen.buffer()[(x, y)].fg == solid)
+                .count()
+        };
+        // Up and down, and the centre is in the middle of a cell.
+        assert_eq!(rows(10), ((loud - 2).div_ceil(4)) * 2 + 1);
+        assert_eq!(rows(90), ((quiet - 2).div_ceil(4)) * 2 + 1);
+        assert!(screen.buffer()[(90, PLOT + 3)].symbol() != " ");
+    }
+
+    fn level(symbol: &str) -> usize {
+        " ▁▂▃▄▅▆▇"
+            .chars()
+            .position(|c| symbol.starts_with(c))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_overview_shows_loud_and_quiet_parts() {
+        let (app, _) = app(&mono([square(0.8), sparse()].concat()));
+        let screen = draw(&app, 100, 30);
+        let levels: Vec<_> = (1..100)
+            .map(|x| level(screen.buffer()[(x, OVERVIEW)].symbol()))
+            .collect();
+        assert!(levels[..49].iter().all(|&l| l == 7), "{levels:?}");
+        assert!(
+            levels[51..].iter().all(|&l| l > 0 && l + 4 <= 7),
+            "{levels:?}"
+        );
+        assert_eq!(screen.buffer()[(0, OVERVIEW)].symbol(), " ");
+    }
+
+    #[test]
+    fn the_overview_ignores_mute_and_shows_digital_silence_as_empty() {
+        let song = mono([vec![0.0; 88_200], sine(440.0, 0.5, 2.0)].concat());
+        let (mut app, _) = app(&song);
+        let before = row(&draw(&app, 100, 30), OVERVIEW);
+        assert_eq!(
+            before[1..].chars().take(48).filter(|&c| c == ' ').count(),
+            48
+        );
+        assert!(before.ends_with("▇▇▇"));
+        press(&mut app, KeyCode::Char('m'));
+        assert_eq!(row(&draw(&app, 100, 30), OVERVIEW), before);
+    }
+
+    #[test]
+    fn opposite_channels_look_like_equal_ones() {
+        let tone = square(0.4);
+        let opposite: Vec<f32> = tone.iter().map(|x| -x).collect();
+        let screens = [&tone, &opposite].map(|right| {
+            let (app, _) = app(&stereo(&tone, right));
+            assert!(!app.lanes[0].data.quiet);
+            draw(&app, 100, 30)
+        });
+        assert_eq!(titles(&screens[1]), ["Other"]);
+        assert_eq!(level(screens[1].buffer()[(50, OVERVIEW)].symbol()), 7);
+        // Symbols and colours of the body and of the strip.
+        assert_eq!(screens[0].buffer(), screens[1].buffer());
+    }
+
+    /// The cells of the overview by their colours: `.` outside the window, `w`
+    /// inside and `p` for the position.
+    fn overview(screen: &TestBackend, theme: &Theme) -> String {
+        let buffer = screen.buffer();
+        let kind = |x| {
+            let cell = &buffer[(x, OVERVIEW)];
+            match cell.bg {
+                Color::Reset => '.',
+                color if color == theme.cursor => 'p',
+                _ => 'w',
+            }
+        };
+        (1..buffer.area.width).map(kind).collect()
+    }
+
+    #[test]
+    fn window_and_position_stand_out_in_loud_and_silent_songs() {
+        for samples in [square(0.5).repeat(10), vec![0.0; 882_000]] {
+            let (mut app, _) = app(&mono(samples));
+            app.transport.seek(10.0);
+            let screen = draw(&app, 100, 30);
+            let kinds = overview(&screen, &app.theme);
+            let colors = |kind| {
+                let x = kinds.find(kind).unwrap() as u16 + 1;
+                let cell = &screen.buffer()[(x, OVERVIEW)];
+                (cell.fg, cell.bg)
+            };
+            let (outside, window, position) = (colors('.'), colors('w'), colors('p'));
+            // Symbol and background both, and so they do with 256 colours.
+            for (a, b) in [(outside, window), (window, position), (outside, position)] {
+                assert_ne!(a.0, b.0);
+                assert_ne!(a.1, b.1);
+            }
+            let mut buffer = screen.buffer().clone();
+            ColorDepth::Indexed.quantize(&mut buffer);
+            let quantized = ['.', 'w', 'p'].map(|kind| {
+                let cell = &buffer[(kinds.find(kind).unwrap() as u16 + 1, OVERVIEW)];
+                (cell.fg, cell.bg)
+            });
+            assert_eq!(HashSet::from(quantized.map(|c| c.0)).len(), 3);
+            assert_eq!(HashSet::from(quantized.map(|c| c.1)).len(), 3);
+        }
+    }
+
+    #[test]
+    fn the_overview_marks_position_and_window() {
+        let (mut app, _) = trio(99.0);
+        // One column for each second. The window of 6 s reaches from 2 s before the
+        // position to 4 s after it, less up to 0.06 s for whole columns.
+        for (key, position, first, cell, end) in [
+            ('1', 0.0, 0, 0, 99),
+            ('1', 50.5, 0, 50, 99),
+            ('1', 99.0, 0, 98, 99),
+            ('2', 0.0, 0, 0, 4),
+            ('2', 50.5, 48, 50, 55),
+            ('2', 99.0, 96, 98, 99),
+            ('3', 0.0, 0, 0, 1),
+            ('3', 50.5, 50, 50, 51),
+            ('3', 50.99, 50, 50, 52),
+            ('3', 99.0, 98, 98, 99),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            app.transport.seek(position);
+            let expected: String = (0..99)
+                .map(|x| match x {
+                    _ if x == cell => 'p',
+                    _ if (first..end).contains(&x) => 'w',
+                    _ => '.',
+                })
+                .collect();
+            let shown = overview(&draw(&app, 100, 30), &app.theme);
+            assert_eq!(shown, expected, "{key} at {position}");
+        }
+    }
+
+    #[test]
+    fn a_seek_shows_at_once_and_a_paused_song_stands_still() {
+        for key in ['1', '2', '3'] {
+            let (mut app, start) = trio(30.0);
+            press(&mut app, KeyCode::Char(key));
+            // The picture moves, or the cursor in it.
+            let plots = |screen: &TestBackend| screen.buffer().content[400..2_900].to_vec();
+            let before = draw(&app, 100, 30);
+            app.transport.seek(20.25);
+            // No tick in between: the very next frame.
+            let after_seek = draw(&app, 100, 30);
+            assert!(row(&after_seek, 29).contains("0:20.2 / 0:30.0"));
+            assert!(plots(&after_seek) != plots(&before), "{key}");
+            app.tick(after(start, 0.5)).unwrap();
+            let one = draw(&app, 100, 30);
+            app.tick(after(start, 5.0)).unwrap();
+            assert_eq!(one.buffer(), draw(&app, 100, 30).buffer());
+            assert_eq!(one.buffer(), after_seek.buffer());
+        }
+    }
+
+    #[test]
+    fn a_device_that_moves_in_blocks_scrolls_evenly() {
+        const BLOCK: usize = 2_048;
+        let audio = mono(white_noise(1, 0.5, 30.0));
+        let start = Instant::now();
+        let device = Device::new(true);
+        let output = device.output.clone();
+        let transport = Transport::on(device, sound(&audio), start).unwrap();
+        let mut app = app_on(&audio, transport);
+        press(&mut app, SPACE);
+        let mut sent = 0;
+        let mut frame = |app: &mut App, frame: u32| {
+            let t = f64::from(frame) / 30.0;
+            while (sent * BLOCK) as f64 / 44_100.0 <= t {
+                output.advance(BLOCK);
+                sent += 1;
+            }
+            app.tick(after(start, t)).unwrap();
+        };
+        frame(&mut app, 0);
+        let mut last = app.transport.shown();
+        for i in 1..90 {
+            frame(&mut app, i);
+            let step = (app.transport.shown() - last) * 30.0;
+            assert!(i < 3 || (0.5..=1.5).contains(&step), "{step} in frame {i}");
+            last = app.transport.shown();
+        }
+        assert_ne!(last, app.transport.position());
+
+        // A seek starts from the clock, not from what is shown, and shows at once.
+        let clock = app.transport.position();
+        press(&mut app, KeyCode::Right);
+        assert!((app.transport.position() - clock - 3.0).abs() < 1e-4);
+        assert_eq!(app.transport.shown(), app.transport.position());
+        let status = row(&draw(&app, 100, 30), 29);
+        assert!(status.contains(&format_time(clock + 3.0)), "{status}");
+
+        // Paused, it settles on the clock.
+        press(&mut app, SPACE);
+        for i in 90..100 {
+            frame(&mut app, i);
+        }
+        assert_eq!(app.transport.shown(), app.transport.position());
+    }
+
+    #[test]
+    fn another_output_keeps_mute_and_solo() {
+        let audio = ten_seconds();
+        let start = Instant::now();
+        let device = Device::new(true);
+        let unplugged = device.unplugged.clone();
+        let project = || project(&[(StemId::Bass, &audio), (StemId::Drums, &audio)]);
+        let sound = Audio::new(audio.clone(), &project());
+        let transport = Transport::on(device, sound, start).unwrap();
+        let mut app = App::new("song.wav".into(), 0.0, &audio, project(), transport);
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('s'));
+        unplugged.store(true, Ordering::Relaxed);
+        app.tick(after(start, 1.0)).unwrap();
+        assert!(app.notice().is_some());
+        let engine = &app.transport.engine;
+        let state =
+            [StemId::Bass, StemId::Drums].map(|id| (engine.is_muted(id), engine.is_soloed(id)));
+        assert_eq!(state, [(true, false), (false, true)]);
+    }
+
+    #[test]
+    fn the_original_plays_until_a_lane_is_muted() {
+        let mix = mono(vec![0.5; 44_100 * 4]);
+        let stem = mono(vec![0.1; 44_100 * 4]);
+        let start = Instant::now();
+        let project = || project(&[(StemId::Bass, &stem), (StemId::Drums, &stem)]);
+        let transport =
+            Transport::silent(Audio::new(mix.clone(), &project()), true, start).unwrap();
+        let mut app = App::new("song.wav".into(), 0.0, &mix, project(), transport);
+        press(&mut app, SPACE);
+        app.tick(after(start, 1.0)).unwrap();
+        press(&mut app, KeyCode::Char('m'));
+        app.tick(after(start, 2.0)).unwrap();
+        let heard = app.take_recording().channel(0);
+        assert_eq!((heard[40_000], heard[80_000]), (0.5, 0.1));
+    }
+
+    #[test]
+    #[ignore = "performance; run in release"]
+    fn a_scrolling_frame_with_six_lanes_takes_under_8_ms() {
+        let audio = mono(white_noise(1, 0.5, 600.0));
+        let ids = [
+            StemId::Vocals,
+            StemId::Drums,
+            StemId::Bass,
+            StemId::Guitar,
+            StemId::Piano,
+            StemId::Other,
+        ];
+        let (mut app, _) = app_with(&audio, &ids.map(|id| (id, &audio)));
+        let mut terminal = Terminal::new(TestBackend::new(200, 50)).unwrap();
+        let frames = 200;
+        let start = Instant::now();
+        for frame in 0..frames {
+            app.transport.seek(100.0 + f64::from(frame) / 30.0);
+            terminal
+                .draw(|frame| {
+                    app.render(frame);
+                    ColorDepth::Indexed.quantize(frame.buffer_mut());
+                })
+                .unwrap();
+        }
+        let per_frame = start.elapsed() / frames;
+        println!("{per_frame:?} per frame");
+        assert!(per_frame.as_micros() < 8_000, "{per_frame:?} per frame");
+    }
+
+    /// The whole of each recording, with the band filters in place of the model.
+    #[test]
+    #[ignore = "needs MUSICGRAPH_ASSETS"]
+    fn real_recordings_scroll_in_the_middle() {
+        let recordings = mg_core::testing::real_recordings();
+        assert!(!recordings.is_empty());
+        for path in recordings {
+            let mix = Arc::new(mg_io::decode::load(&path, None).unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let request = Request {
+                source: &path,
+                range: None,
+                stems: StemSource::Model {
+                    separator: &FakeSeparator,
+                    id: FakeSeparator::MODEL_ID,
+                },
+                mix: Some(mix.clone()),
+            };
+            let outcome = Cache::at(dir.path()).run(&request, &mut |_| {}).unwrap();
+            assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+            let project = mg_project::load(&outcome.dir).unwrap();
+
+            let start = Instant::now();
+            let sound = Audio::new(mix.clone(), &project);
+            let transport = Transport::silent(sound, false, start).unwrap();
+            let mut app = App::new("song".into(), 0.0, &mix, project, transport);
+            assert_eq!(app.lanes.len(), 6);
+            app.transport.seek(mix.duration() / 2.0);
+            press(&mut app, SPACE);
+            let mut pictures = HashSet::new();
+            for frame in 0..=30 {
+                app.tick(after(start, f64::from(frame) / 30.0)).unwrap();
+                pictures.insert(picture(&draw(&app, 160, 45)));
+            }
+            println!("{}: {} pictures", path.display(), pictures.len());
+            assert!(pictures.len() > 10, "{}", path.display());
+        }
+    }
+
     fn any_key() -> impl Strategy<Value = Event> {
         let code = prop_oneof![
             Just(SPACE),
@@ -929,6 +1677,7 @@ mod tests {
             Just(KeyCode::Tab),
             Just(KeyCode::Esc),
             Just(KeyCode::Enter),
+            prop::sample::select("mshs123+-=".chars().collect::<Vec<_>>()).prop_map(KeyCode::Char),
             any::<char>().prop_map(KeyCode::Char),
             any::<u8>().prop_map(KeyCode::F),
         ];
@@ -945,12 +1694,26 @@ mod tests {
         #[test]
         fn random_keys_never_panic(
             frames in 0usize..200_000,
+            lanes in 0usize..=6,
+            hidden in any::<u8>(),
             events in prop::collection::vec((any_key(), 0.0f64..3.0), 0..40),
             width in 0u16..130,
             height in 0u16..40,
         ) {
             let audio = mono(vec![0.25; frames]);
-            let (mut app, start) = app(&audio);
+            let quiet = mono(vec![0.001; frames]);
+            let ids = [
+                StemId::Drums,
+                StemId::Other,
+                StemId::Vocals,
+                StemId::Piano,
+                StemId::Bass,
+                StemId::Guitar,
+            ];
+            let stems: Vec<_> = (0..lanes)
+                .map(|i| (ids[i], if hidden & (1 << i) == 0 { &audio } else { &quiet }))
+                .collect();
+            let (mut app, start) = app_with(&audio, &stems);
             let mut time = 0.0;
             for (event, pause) in events {
                 app.update(&event);
@@ -958,8 +1721,10 @@ mod tests {
                 app.tick(after(start, time)).unwrap();
                 let position = app.transport.position();
                 prop_assert!((0.0..=audio.duration()).contains(&position));
+                prop_assert!(app.focused().is_some() || (0..lanes).all(|i| !app.is_shown(i)));
+                draw(&app, width, height);
             }
-            draw(&app, width, height);
+            draw(&app, 100, 30);
         }
     }
 }

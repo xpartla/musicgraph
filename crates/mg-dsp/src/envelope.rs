@@ -22,15 +22,41 @@ fn join(a: Range, b: Range) -> Range {
     (a.0.min(b.0), a.1.max(b.1))
 }
 
-/// Minimum and maximum of a signal per block, at several resolutions, so that a
-/// whole song can be drawn at any width without reading its samples again.
+/// Sum of the squares of a stretch of signal. NaN samples count as silence.
+///
+/// Four sums side by side let the compiler use vector instructions, which it may
+/// not do for a single one.
+fn energy(samples: &[f32]) -> f64 {
+    let square = |x: f32| {
+        if x.is_nan() {
+            0.0
+        } else {
+            f64::from(x).powi(2)
+        }
+    };
+    let (fours, rest) = samples.as_chunks::<4>();
+    let mut sums = [0.0; 4];
+    for four in fours {
+        for (sum, &x) in sums.iter_mut().zip(four) {
+            *sum += square(x);
+        }
+    }
+    sums.iter().sum::<f64>() + rest.iter().map(|&x| square(x)).sum::<f64>()
+}
+
+/// Minimum, maximum and energy of a signal per block, at several resolutions, so
+/// that a whole song can be drawn at any width without reading its samples again.
 ///
 /// The finest blocks hold 256 samples (5.8 ms), and each level is four times
-/// coarser. Memory use is about 1 % of the signal's.
+/// coarser. Memory use is about 2 % of a mono signal's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvelopePyramid {
     sample_rate: f64,
+    channels: usize,
+    frames: usize,
     levels: Vec<Vec<Range>>,
+    /// Sum of the squares of the samples in each block of `levels`.
+    energies: Vec<Vec<f64>>,
 }
 
 impl EnvelopePyramid {
@@ -47,22 +73,21 @@ impl EnvelopePyramid {
         let frames = samples.len().checked_div(channels).unwrap_or(0);
         // At least one, because `chunks` does not accept zero.
         let block = BASE_BLOCK * channels.max(1);
-        let mut level: Vec<Range> = samples[..frames * channels]
+        let (level, energy) = samples[..frames * channels]
             .chunks(block)
-            .map(|block| block.iter().fold(NO_SAMPLES, |r, &x| join(r, (x, x))))
-            .collect();
-        let mut levels = Vec::new();
-        while level.len() > 1 {
-            let coarser = level
-                .chunks(FAN_OUT)
-                .map(|blocks| blocks.iter().copied().fold(NO_SAMPLES, join))
-                .collect();
-            levels.push(std::mem::replace(&mut level, coarser));
-        }
-        levels.push(level);
+            .map(|block| {
+                let range = block.iter().fold(NO_SAMPLES, |r, &x| join(r, (x, x)));
+                (range, energy(block))
+            })
+            .unzip();
         Self {
             sample_rate: f64::from(sr),
-            levels,
+            channels,
+            frames,
+            levels: coarser_levels(level, |blocks| {
+                blocks.iter().copied().fold(NO_SAMPLES, join)
+            }),
+            energies: coarser_levels(energy, |blocks| blocks.iter().sum()),
         }
     }
 
@@ -83,6 +108,49 @@ impl EnvelopePyramid {
     /// The same as [`query`](Self::query), replacing the contents of `out`, so
     /// that drawing every frame need not allocate.
     pub fn query_into(&self, t0: Seconds, t1: Seconds, columns: usize, out: &mut Vec<(f32, f32)>) {
+        self.columns_into(t0, t1, columns, out, |first, end| {
+            match fold_blocks(&self.levels, first, end, NO_SAMPLES, join) {
+                (lo, hi) if lo <= hi => (lo, hi),
+                _ => (0.0, 0.0),
+            }
+        });
+    }
+
+    /// Average loudness (root mean square) in each of the columns that
+    /// [`query`](Self::query) gives for the same arguments, over the same blocks.
+    /// It is never larger than the larger side of the peaks there.
+    ///
+    /// With several channels it is the mean over all samples of all channels, so
+    /// channels cannot cancel each other. Columns outside the signal are 0.
+    pub fn query_rms(&self, t0: Seconds, t1: Seconds, columns: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.query_rms_into(t0, t1, columns, &mut out);
+        out
+    }
+
+    /// The same as [`query_rms`](Self::query_rms), replacing the contents of `out`.
+    pub fn query_rms_into(&self, t0: Seconds, t1: Seconds, columns: usize, out: &mut Vec<f32>) {
+        self.columns_into(t0, t1, columns, out, |first, end| {
+            let energy = fold_blocks(&self.energies, first, end, 0.0, |a, b| a + b);
+            // The last block can be shorter than the others.
+            let frames = (end * BASE_BLOCK)
+                .min(self.frames)
+                .saturating_sub(first * BASE_BLOCK);
+            (energy / (frames * self.channels).max(1) as f64).sqrt() as f32
+        });
+    }
+
+    /// Replaces the contents of `out` by the value of each column, computed from
+    /// the base blocks it touches, `first..end`. That range is empty or reversed
+    /// for a column outside the signal.
+    fn columns_into<T>(
+        &self,
+        t0: Seconds,
+        t1: Seconds,
+        columns: usize,
+        out: &mut Vec<T>,
+        value: impl Fn(usize, usize) -> T,
+    ) {
         out.clear();
         let blocks = self.levels[0].len();
         let length = t1 - t0;
@@ -97,32 +165,46 @@ impl EnvelopePyramid {
             // Casts turn negative numbers into zero.
             let first = (edge(column) + EDGE_TOLERANCE).floor() as usize;
             let end = (edge(column + 1) - EDGE_TOLERANCE).ceil() as usize;
-            match self.range(first, end.min(blocks)) {
-                (lo, hi) if lo <= hi => (lo, hi),
-                _ => (0.0, 0.0),
-            }
+            value(first.min(blocks), end.min(blocks))
         }));
     }
+}
 
-    /// Joins the base blocks `first..end`, taking as many as possible from
-    /// coarse levels: at each level only the blocks that do not fill a whole
-    /// block of the next one are read.
-    fn range(&self, mut first: usize, mut end: usize) -> Range {
-        let mut range = NO_SAMPLES;
-        for level in &self.levels {
-            while first < end && !first.is_multiple_of(FAN_OUT) {
-                range = join(range, level[first]);
-                first += 1;
-            }
-            while first < end && !end.is_multiple_of(FAN_OUT) {
-                end -= 1;
-                range = join(range, level[end]);
-            }
-            first /= FAN_OUT;
-            end /= FAN_OUT;
-        }
-        range
+/// Adds coarser levels to the finest one, until a single block is left.
+fn coarser_levels<T>(mut level: Vec<T>, merge: impl Fn(&[T]) -> T) -> Vec<Vec<T>> {
+    let mut levels = Vec::new();
+    while level.len() > 1 {
+        let coarser = level.chunks(FAN_OUT).map(&merge).collect();
+        levels.push(std::mem::replace(&mut level, coarser));
     }
+    levels.push(level);
+    levels
+}
+
+/// Merges the base blocks `first..end` into `start`, taking as many as possible
+/// from coarse levels: at each level only the blocks that do not fill a whole
+/// block of the next one are read.
+fn fold_blocks<T: Copy>(
+    levels: &[Vec<T>],
+    mut first: usize,
+    mut end: usize,
+    start: T,
+    merge: impl Fn(T, T) -> T,
+) -> T {
+    let mut merged = start;
+    for level in levels {
+        while first < end && !first.is_multiple_of(FAN_OUT) {
+            merged = merge(merged, level[first]);
+            first += 1;
+        }
+        while first < end && !end.is_multiple_of(FAN_OUT) {
+            end -= 1;
+            merged = merge(merged, level[end]);
+        }
+        first /= FAN_OUT;
+        end /= FAN_OUT;
+    }
+    merged
 }
 
 /// Root mean square level in dB, where a constant 1.0 is 0 dB and a full-scale
@@ -158,6 +240,82 @@ mod tests {
                 found.unwrap_or((0.0, 0.0))
             })
             .collect()
+    }
+
+    /// Root mean square of the samples of every block that `brute_force` reads.
+    fn brute_force_rms(
+        x: &[f32],
+        channels: usize,
+        sr: u32,
+        t0: f64,
+        t1: f64,
+        columns: usize,
+    ) -> Vec<f64> {
+        let edge = |c: usize| (t0 + (t1 - t0) * c as f64 / columns as f64) * f64::from(sr);
+        let tolerance = EDGE_TOLERANCE * BASE_BLOCK as f64;
+        (0..columns)
+            .map(|c| {
+                let (from, to) = (edge(c), edge(c + 1));
+                let (mut sum, mut count) = (0.0, 0);
+                for (i, &s) in x.iter().enumerate() {
+                    let block = (i / channels / 256 * 256) as f64;
+                    if block < to - tolerance && block + 256.0 > from + tolerance {
+                        sum += f64::from(s) * f64::from(s);
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    0.0
+                } else {
+                    (sum / f64::from(count)).sqrt()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rms_is_the_mean_over_all_samples_of_all_channels() {
+        // Both channels alone have an RMS of 0.3 and 0.4, and their mono mix 0.05.
+        let samples: Vec<f32> = (0..1_000).flat_map(|_| [0.3, -0.4]).collect();
+        let pyramid = EnvelopePyramid::from_interleaved(&samples, 2, 1_000);
+        for rms in pyramid.query_rms(0.0, 1.0, 7) {
+            assert!((rms - 0.125_f32.sqrt()).abs() < 1e-6, "{rms}");
+        }
+    }
+
+    #[test]
+    fn a_short_last_block_counts_by_its_own_length() {
+        // One full block of silence and four samples of 0.5.
+        let samples = [vec![0.0; 256], vec![0.5; 4]].concat();
+        let pyramid = EnvelopePyramid::new(&samples, 256);
+        assert_eq!(pyramid.query_rms(1.0, 2.0, 1), [0.5]);
+        let both = pyramid.query_rms(0.0, 2.0, 1)[0];
+        assert!((both - (1.0_f32 / 260.0).sqrt()).abs() < 1e-7, "{both}");
+    }
+
+    #[test]
+    fn rms_columns_match_those_of_the_peaks_at_the_edges() {
+        let pyramid = EnvelopePyramid::new(&[0.25; 1_024], 1_024);
+        assert_eq!(pyramid.query_rms(-1.0, 3.0, 4), [0.0, 0.25, 0.0, 0.0]);
+        assert!(pyramid.query_rms(0.5, 0.5, 4).is_empty());
+        assert!(pyramid.query_rms(0.0, 1.0, 0).is_empty());
+        let nothing = EnvelopePyramid::from_interleaved(&[0.5], 0, 44_100);
+        assert!(nothing.query_rms(0.0, 1.0, 4).is_empty());
+        // Whatever was in the output is replaced.
+        let mut out = vec![9.0; 3];
+        pyramid.query_rms_into(0.0, 1.0, 2, &mut out);
+        assert_eq!(out, [0.25, 0.25]);
+    }
+
+    #[test]
+    fn nan_samples_count_as_silence_for_the_rms() {
+        let mut x = vec![f32::NAN; 256];
+        // One in a group of four and one after the last group.
+        x[3] = 0.8;
+        assert_eq!(EnvelopePyramid::new(&x, 256).query_rms(0.0, 1.0, 1), [0.05]);
+        let odd = [f32::NAN, 0.0, 0.0, 0.0, f32::NAN, 1.0];
+        let rms = EnvelopePyramid::new(&odd, 256).query_rms(0.0, 1.0, 1)[0];
+        assert!((rms - (1.0_f32 / 6.0).sqrt()).abs() < 1e-7, "{rms}");
     }
 
     #[test]
@@ -309,6 +467,42 @@ mod tests {
                 pyramid.query(t0, t0 + length, columns),
                 brute_force(&x, 44_100, t0, t0 + length, columns)
             );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn rms_equals_brute_force_and_never_exceeds_the_peaks(
+            seed in any::<u64>(),
+            len in 1usize..60_000,
+            channels in 1u16..4,
+            constant in any::<bool>(),
+            t0 in -0.2f64..1.0,
+            length in 0.0001f64..1.5,
+            columns in 1usize..40,
+        ) {
+            let mut x = white_noise(seed, 1.0, 1.4);
+            x.truncate(len);
+            if constant {
+                // The hardest case for the comparison with the peaks.
+                let value = x[0];
+                x.fill(value);
+            }
+            let pyramid = EnvelopePyramid::from_interleaved(&x, channels, 44_100);
+            let channels = usize::from(channels);
+            let rms = pyramid.query_rms(t0, t0 + length, columns);
+            let whole = &x[..x.len() / channels * channels];
+            if whole.is_empty() {
+                prop_assert!(rms.is_empty());
+                return Ok(());
+            }
+            let expected = brute_force_rms(whole, channels, 44_100, t0, t0 + length, columns);
+            prop_assert_eq!(rms.len(), expected.len());
+            let peaks = pyramid.query(t0, t0 + length, columns);
+            for ((rms, expected), (low, high)) in rms.into_iter().zip(expected).zip(peaks) {
+                prop_assert!((f64::from(rms) - expected).abs() < 1e-6, "{} {}", rms, expected);
+                prop_assert!(rms <= high.max(-low), "{} {} {}", rms, low, high);
+            }
         }
     }
 

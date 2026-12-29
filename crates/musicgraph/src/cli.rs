@@ -22,6 +22,11 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "TIME", value_parser = parse_timecode)]
     pub(crate) to: Option<Seconds>,
 
+    /// Use the stems in this folder instead of separating the song: files named
+    /// vocals, drums, bass, guitar, piano or other
+    #[arg(long, value_name = "DIR")]
+    pub(crate) stems: Option<PathBuf>,
+
     /// Run without a sound device, in silence
     #[arg(long)]
     pub(crate) no_audio: bool,
@@ -35,16 +40,21 @@ pub(crate) struct Cli {
 impl Cli {
     /// Loads the requested part of the song.
     pub(crate) fn load(&self) -> Result<AudioBuffer> {
-        let from = self.from.unwrap_or(0.0);
-        let to = self.to.unwrap_or(f64::INFINITY);
-        let range = (self.from.is_some() || self.to.is_some()).then_some((from, to));
-        match mg_io::decode::load(&self.file, range) {
+        match mg_io::decode::load(&self.file, self.range()) {
             // The library would name the end of the range, which nobody gave.
             Err(mg_io::Error::EmptyRange { .. }) if self.to.is_none() => {
+                let from = self.from.unwrap_or(0.0);
                 bail!("{} ends before {from} s", self.file.display())
             }
             loaded => Ok(loaded?),
         }
+    }
+
+    /// The requested part of the song in seconds, if it is not all of it.
+    pub(crate) fn range(&self) -> Option<(Seconds, Seconds)> {
+        let from = self.from.unwrap_or(0.0);
+        let to = self.to.unwrap_or(f64::INFINITY);
+        (self.from.is_some() || self.to.is_some()).then_some((from, to))
     }
 
     /// The song's name for the screen.
@@ -95,6 +105,8 @@ mod tests {
             "--from",
             "7:42",
             "--to=1:00:01.5",
+            "--stems",
+            "my stems",
             "--no-audio",
             "--record-output",
             "out.wav",
@@ -102,11 +114,14 @@ mod tests {
         .unwrap();
         assert_eq!(cli.file, Path::new("a song.mp3"));
         assert_eq!((cli.from, cli.to), (Some(462.0), Some(3_601.5)));
+        assert_eq!(cli.range(), Some((462.0, 3_601.5)));
+        assert_eq!(cli.stems.as_deref(), Some(Path::new("my stems")));
         assert!(cli.no_audio);
         assert_eq!(cli.record_output.as_deref(), Some(Path::new("out.wav")));
 
         let plain = parse(&["dir/song.wav"]).unwrap();
         assert_eq!((plain.from, plain.to, plain.no_audio), (None, None, false));
+        assert_eq!((plain.range(), plain.stems.as_deref()), (None, None));
         assert_eq!(plain.song_name(), "song.wav");
     }
 
