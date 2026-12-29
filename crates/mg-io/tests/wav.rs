@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use common::{file, wav_f32};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use mg_core::AudioBuffer;
-use mg_io::wav::{read, write_i16};
+use mg_io::wav::{read, write_f32, write_i16};
 use mg_io::{Error, decode};
 use proptest::prelude::*;
 
@@ -41,6 +41,20 @@ fn extreme_samples_are_clipped() {
     let loaded = read(&path).unwrap();
     assert_eq!(loaded.samples, [top, -1.0, top, -1.0, 0.0, top]);
     assert_eq!((loaded.sample_rate, loaded.channels), (48_000, 1));
+}
+
+#[test]
+fn float_files_keep_samples_beyond_full_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loud.wav");
+    let samples = vec![1.33, -7.0, 1e-9, -0.1, f32::NAN, f32::NEG_INFINITY, 0.5];
+    write_f32(&path, &AudioBuffer::new(44_100, 2, samples)).unwrap();
+    // The last frame was incomplete.
+    let kept = AudioBuffer::new(44_100, 2, vec![1.33, -7.0, 1e-9, -0.1, 0.0, 0.0]);
+    assert_eq!(read(&path).unwrap(), kept);
+    assert_eq!(decode::load(&path, None).unwrap(), kept);
+    let result = write_f32(&path, &AudioBuffer::new(0, 1, vec![0.0]));
+    assert!(matches!(result, Err(Error::InvalidAudio(_))));
 }
 
 #[test]
@@ -125,5 +139,9 @@ proptest! {
         for (a, b) in loaded.samples.iter().zip(&buffer.samples) {
             prop_assert!((a - b).abs() <= 0.5 / 32_768.0 + 1e-7);
         }
+        let loud = AudioBuffer::new(rate, channels, buffer.samples.iter().map(|s| s * 9.7).collect());
+        write_f32(&path, &loud).unwrap();
+        let whole = loud.frames() * usize::from(channels);
+        prop_assert_eq!(&read(&path).unwrap().samples, &loud.samples[..whole]);
     }
 }
