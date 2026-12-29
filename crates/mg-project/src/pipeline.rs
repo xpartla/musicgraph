@@ -78,7 +78,7 @@ pub(crate) fn run(
     };
     let dir = projects.join(project_key(hash_file(request.source)?, range, &model));
     fs::create_dir_all(&dir).map_err(Error::io(&dir))?;
-    let _lock = lock(&dir, progress)?;
+    let (_lock, has_waited) = lock(&dir, progress)?;
 
     let source = std::path::absolute(request.source).unwrap_or_else(|_| request.source.to_owned());
     let old = Manifest::read(&dir);
@@ -104,16 +104,21 @@ pub(crate) fn run(
         },
     };
     run.prepare(old, stages)?;
+    if has_waited && run.manifest.is_done(StageId::Decode) {
+        // No stage will replace the message about waiting.
+        progress(ended(StageId::Decode, "done".to_owned()));
+    }
     run.make_stems(&stages.stems, progress)?;
     run.analyse(&stages.analyses, progress)?;
     Ok(run.outcome)
 }
 
-/// Keeps other runs away from a project until the result is dropped. File
-/// systems without locks do without.
-fn lock(dir: &Path, progress: &mut dyn FnMut(ProgressEvent)) -> Result<File> {
+/// Keeps other runs away from a project until the file is dropped. File systems
+/// without locks do without. Also says whether it had to wait for another run.
+fn lock(dir: &Path, progress: &mut dyn FnMut(ProgressEvent)) -> Result<(File, bool)> {
     let handle = File::open(dir).map_err(Error::io(dir))?;
-    if let Err(TryLockError::WouldBlock) = handle.try_lock() {
+    let must_wait = matches!(handle.try_lock(), Err(TryLockError::WouldBlock));
+    if must_wait {
         progress(ProgressEvent {
             stage: StageId::Decode,
             fraction: 0.0,
@@ -121,7 +126,7 @@ fn lock(dir: &Path, progress: &mut dyn FnMut(ProgressEvent)) -> Result<File> {
         });
         let _ = handle.lock();
     }
-    Ok(handle)
+    Ok((handle, must_wait))
 }
 
 struct Run {
@@ -145,8 +150,9 @@ impl Run {
                 stale.push(stage);
             }
         }
-        // With everything in the cache, a full disk is no problem.
-        if old.as_ref() == Some(&self.manifest) {
+        // With everything in the cache, a full disk is no problem. After an
+        // interrupted run the manifest is the same too, but there is work to do.
+        if stale.is_empty() && old.as_ref() == Some(&self.manifest) {
             return Ok(());
         }
         for name in ["stems", "analysis"] {
@@ -295,11 +301,7 @@ impl Run {
             }
         };
         self.save()?;
-        progress(ProgressEvent {
-            stage: id,
-            fraction: 1.0,
-            message,
-        });
+        progress(ended(id, message));
         if self.manifest.is_done(id) {
             return Ok(());
         }
@@ -328,6 +330,14 @@ fn panic_text(panic: &(dyn Any + Send)) -> &str {
 
 fn started(stage: StageId) -> ProgressEvent {
     under_way(stage, 0.0, "")
+}
+
+fn ended(stage: StageId, message: String) -> ProgressEvent {
+    ProgressEvent {
+        stage,
+        fraction: 1.0,
+        message,
+    }
 }
 
 fn under_way(stage: StageId, fraction: f32, message: &str) -> ProgressEvent {

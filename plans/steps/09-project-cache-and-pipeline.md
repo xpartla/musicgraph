@@ -87,9 +87,10 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
 - An analysis that fails does not make `run` fail. It is listed in
   `Outcome::failed` and tried again by the next run. Only missing stems are an
   error.
-- When everything is cached, the callback is never called and the separator is
-  not used. If creating the real separator is slow or downloads the model, do it
-  inside `separate` in a small wrapper, or a warm start pays for it too.
+- When everything is cached, the callback is not called (except after waiting for
+  another run, see "Fixed later") and the separator is not used. If creating the
+  real separator is slow or downloads the model, do it inside `separate` in a small
+  wrapper, or a warm start pays for it too.
 - Imported stems are aligned with the whole song, so `--from/--to` cuts them as
   well. They are cut or filled with silence to the length of the mix.
 
@@ -154,3 +155,14 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
   kept.) After that, a cache hit after 0.01 s, loaded in 0.5 s, 511 MB at most.
 - Two imported stems with "Aces High" (4:29): 1.7 s, then a cache hit after
   0.05 s.
+
+**Fixed later**
+
+- A run after an interrupted one failed once with "No such file or directory" if
+  `stems/` and `analysis/` had been deleted in between: the folders were only
+  created when the manifest changed. Now they are whenever a stage has to run.
+  Test: `an_interrupted_run_resumes_without_its_folders`.
+- A run that waited for another one left "waiting for another run on this song" on
+  the screen when decoding did not have to run again. The decode stage now ends
+  with "done" in that case, although it is not in `Outcome::ran`.
+  Test: `a_second_run_waits_for_the_first`.
