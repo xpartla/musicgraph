@@ -51,20 +51,23 @@ pub(crate) type StageError = Box<dyn std::error::Error + Send + Sync>;
 /// Takes the completed fraction and what is being worked on.
 pub(crate) type StageProgress<'a> = &'a mut dyn FnMut(f32, &str);
 
-/// A piece of work whose result is kept in files.
-pub(crate) trait Stage {
-    fn id(&self) -> StageId;
-
+/// What the pipeline has to know about a stage.
+#[derive(Clone, Copy)]
+pub(crate) struct About {
+    pub(crate) id: StageId,
     /// Raised whenever the same input would give a different result, so that
     /// projects analysed before are done again from this stage on.
-    fn version(&self) -> u32;
-
+    pub(crate) version: u32,
     /// The stages whose results this one reads.
-    fn inputs(&self) -> &'static [StageId];
-
+    pub(crate) inputs: &'static [StageId],
     /// Every file it may write, relative to the project folder. Which of them it
     /// does write depends on the stems there are.
-    fn files(&self) -> Vec<String>;
+    pub(crate) files: &'static [&'static str],
+}
+
+/// A piece of work whose result is kept in files.
+pub(crate) trait Stage {
+    fn about(&self) -> &'static About;
 
     fn run(&self, project: &Workspace, progress: StageProgress<'_>) -> Result<(), StageError>;
 }
@@ -163,19 +166,18 @@ impl Workspace {
 
     /// The files of a stage that exist, with their sizes in bytes.
     pub(crate) fn outputs(&self, stage: &dyn Stage) -> BTreeMap<String, u64> {
-        stage
-            .files()
-            .into_iter()
+        let files = stage.about().files.iter();
+        files
             .filter_map(|name| {
-                let size = fs::metadata(self.dir.join(&name)).ok()?.len();
-                Some((name, size))
+                let size = fs::metadata(self.dir.join(name)).ok()?.len();
+                Some(((*name).to_owned(), size))
             })
             .collect()
     }
 
     /// Deletes what a stage left, finished or not.
     pub(crate) fn remove_outputs(&self, stage: &dyn Stage) -> crate::Result<()> {
-        for name in stage.files() {
+        for name in stage.about().files {
             let path = self.dir.join(name);
             for path in [unfinished(&path), path] {
                 match fs::remove_file(&path) {
@@ -217,25 +219,20 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+const DECODE_STAGE: About = About {
+    id: StageId::Decode,
+    version: 1,
+    inputs: &[],
+    // Nothing is kept: a song decodes in a moment, and rounded to 16 bits it
+    // would not be the original any more.
+    files: &[],
+};
+
 struct Decode;
 
 impl Stage for Decode {
-    fn id(&self) -> StageId {
-        StageId::Decode
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-
-    fn inputs(&self) -> &'static [StageId] {
-        &[]
-    }
-
-    /// Nothing is kept: a song decodes in a moment, and rounded to 16 bits it
-    /// would not be the original any more.
-    fn files(&self) -> Vec<String> {
-        Vec::new()
+    fn about(&self) -> &'static About {
+        &DECODE_STAGE
     }
 
     fn run(&self, project: &Workspace, _: StageProgress<'_>) -> Result<(), StageError> {
@@ -244,25 +241,27 @@ impl Stage for Decode {
     }
 }
 
+const SEPARATE_STAGE: About = About {
+    id: StageId::Separate,
+    version: 1,
+    inputs: &[StageId::Decode],
+    files: &[
+        "stems/vocals.wav",
+        "stems/drums.wav",
+        "stems/bass.wav",
+        "stems/guitar.wav",
+        "stems/piano.wav",
+        "stems/other.wav",
+    ],
+};
+
 struct Separate<'a> {
     source: StemSource<'a>,
 }
 
 impl Stage for Separate<'_> {
-    fn id(&self) -> StageId {
-        StageId::Separate
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-
-    fn inputs(&self) -> &'static [StageId] {
-        &[StageId::Decode]
-    }
-
-    fn files(&self) -> Vec<String> {
-        STEMS.map(stem_file).into()
+    fn about(&self) -> &'static About {
+        &SEPARATE_STAGE
     }
 
     fn run(&self, project: &Workspace, progress: StageProgress<'_>) -> Result<(), StageError> {
@@ -313,23 +312,22 @@ const fn pitch_config(fmin: f32, fmax: f32, frame: usize) -> PitchConfig {
     }
 }
 
+const PITCH_STAGE: About = About {
+    id: StageId::Pitch,
+    version: 1,
+    inputs: &[StageId::Separate],
+    files: &[
+        "analysis/pitch.vocals.json",
+        "analysis/pitch.bass.json",
+        "analysis/pitch.guitar.json",
+    ],
+};
+
 struct Pitch;
 
 impl Stage for Pitch {
-    fn id(&self) -> StageId {
-        StageId::Pitch
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-
-    fn inputs(&self) -> &'static [StageId] {
-        &[StageId::Separate]
-    }
-
-    fn files(&self) -> Vec<String> {
-        PITCHED.map(|(id, _)| pitch_file(id)).into()
+    fn about(&self) -> &'static About {
+        &PITCH_STAGE
     }
 
     fn run(&self, project: &Workspace, progress: StageProgress<'_>) -> Result<(), StageError> {
@@ -344,23 +342,18 @@ impl Stage for Pitch {
     }
 }
 
+const BEATS_STAGE: About = About {
+    id: StageId::Beats,
+    version: 1,
+    inputs: &[StageId::Separate],
+    files: &[BEATS],
+};
+
 struct Beats;
 
 impl Stage for Beats {
-    fn id(&self) -> StageId {
-        StageId::Beats
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-
-    fn inputs(&self) -> &'static [StageId] {
-        &[StageId::Separate]
-    }
-
-    fn files(&self) -> Vec<String> {
-        vec![BEATS.to_owned()]
+    fn about(&self) -> &'static About {
+        &BEATS_STAGE
     }
 
     fn run(&self, project: &Workspace, _: StageProgress<'_>) -> Result<(), StageError> {
@@ -377,23 +370,18 @@ fn rhythm(project: &Workspace) -> Result<Vec<f32>, mg_io::Error> {
     }
 }
 
+const DRUMS_STAGE: About = About {
+    id: StageId::Drums,
+    version: 1,
+    inputs: &[StageId::Separate],
+    files: &[DRUMS],
+};
+
 struct Drums;
 
 impl Stage for Drums {
-    fn id(&self) -> StageId {
-        StageId::Drums
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-
-    fn inputs(&self) -> &'static [StageId] {
-        &[StageId::Separate]
-    }
-
-    fn files(&self) -> Vec<String> {
-        vec![DRUMS.to_owned()]
+    fn about(&self) -> &'static About {
+        &DRUMS_STAGE
     }
 
     fn run(&self, project: &Workspace, _: StageProgress<'_>) -> Result<(), StageError> {
@@ -404,23 +392,18 @@ impl Stage for Drums {
     }
 }
 
+const CHORDS_STAGE: About = About {
+    id: StageId::Chords,
+    version: 1,
+    inputs: &[StageId::Separate, StageId::Beats],
+    files: &[CHORDS],
+};
+
 struct Chords;
 
 impl Stage for Chords {
-    fn id(&self) -> StageId {
-        StageId::Chords
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-
-    fn inputs(&self) -> &'static [StageId] {
-        &[StageId::Separate, StageId::Beats]
-    }
-
-    fn files(&self) -> Vec<String> {
-        vec![CHORDS.to_owned()]
+    fn about(&self) -> &'static About {
+        &CHORDS_STAGE
     }
 
     fn run(&self, project: &Workspace, _: StageProgress<'_>) -> Result<(), StageError> {

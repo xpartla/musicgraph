@@ -10,7 +10,8 @@ use mg_core::testsignal::{click_track, sine};
 use mg_core::{AudioBuffer, SAMPLE_RATE, StemId};
 use mg_io::wav;
 use mg_project::{
-    Cache, Error, FakeSeparator, Outcome, ProjectData, Request, StageId, StemSource, load,
+    Cache, Error, FakeSeparator, Outcome, ProgressEvent, ProjectData, Request, StageId, StemSource,
+    load,
 };
 use proptest::prelude::*;
 use tempfile::TempDir;
@@ -238,6 +239,49 @@ fn imported_stems_replace_the_model() {
     setup.write_stem("in", "piano.wav", SAMPLE_RATE, 0.4);
     let changed = setup.run(None, StemSource::Folder(&folder));
     assert_ne!(changed.dir, outcome.dir);
+}
+
+/// The stems are worked on one after the other, each with its name.
+#[test]
+fn progress_names_the_stem() {
+    let setup = Setup::new(0.1);
+    setup.write_stem("in", "drums.wav", SAMPLE_RATE, 0.1);
+    setup.write_stem("in", "vocals.wav", SAMPLE_RATE, 0.1);
+    let folder = setup.write_stem("in", "guitar.wav", SAMPLE_RATE, 0.1);
+    let request = Request {
+        source: &setup.song,
+        range: None,
+        stems: StemSource::Folder(&folder),
+        mix: None,
+    };
+    let mut events = Vec::new();
+    let mut record = |event: ProgressEvent| events.push(event);
+    setup.cache.run(&request, &mut record).unwrap();
+    let of = |stage| -> Vec<(f32, &str)> {
+        let own = events.iter().filter(|event| event.stage == stage);
+        own.map(|event| (event.fraction, event.message.as_str()))
+            .collect()
+    };
+    assert_eq!(
+        of(StageId::Separate),
+        [
+            (0.0, ""),
+            (0.0, "vocals"),
+            (1.0 / 6.0, "drums"),
+            (2.0 / 6.0, "guitar"),
+            (1.0, "done"),
+        ]
+    );
+    assert_eq!(
+        of(StageId::Pitch),
+        [
+            (0.0, ""),
+            (0.0, "vocals"),
+            (1.0 / 3.0, "bass"),
+            (2.0 / 3.0, "guitar"),
+            (1.0, "done"),
+        ]
+    );
 }
 
 #[test]

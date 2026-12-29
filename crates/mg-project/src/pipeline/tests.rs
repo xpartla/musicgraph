@@ -9,7 +9,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::FakeSeparator;
-use crate::stages::StageError;
+use crate::stages::{About, StageError};
 
 use StageId::{Beats, Chords, Decode, Drums, Pitch, Separate};
 
@@ -25,27 +25,29 @@ enum Change {
 
 struct Changed<S: ?Sized> {
     change: Option<Change>,
+    about: &'static About,
     stage: Box<S>,
 }
 
-impl<S: Stage + ?Sized> Stage for Changed<S> {
-    fn id(&self) -> StageId {
-        self.stage.id()
-    }
-
-    fn version(&self) -> u32 {
-        match self.change {
-            Some(Change::Version(version)) => version,
-            _ => self.stage.version(),
+impl<S: Stage + ?Sized> Changed<S> {
+    fn new(stage: Box<S>, changes: &[(StageId, Change)]) -> Box<Self> {
+        let mut about = *stage.about();
+        let mut changes = changes.iter().filter(|(id, _)| *id == about.id);
+        let change = changes.next().map(|(_, change)| *change);
+        if let Some(Change::Version(version)) = change {
+            about.version = version;
         }
+        Box::new(Self {
+            change,
+            about: Box::leak(Box::new(about)),
+            stage,
+        })
     }
+}
 
-    fn inputs(&self) -> &'static [StageId] {
-        self.stage.inputs()
-    }
-
-    fn files(&self) -> Vec<String> {
-        self.stage.files()
+impl<S: Stage + ?Sized> Stage for Changed<S> {
+    fn about(&self) -> &'static About {
+        self.about
     }
 
     fn run(
@@ -61,6 +63,20 @@ impl<S: Stage + ?Sized> Stage for Changed<S> {
             _ => Ok(()),
         }
     }
+}
+
+fn changed<'a>(stages: Stages<'a>, changes: &[(StageId, Change)]) -> Stages<'a> {
+    let mut result = Stages {
+        stems: Vec::new(),
+        analyses: Vec::new(),
+    };
+    for stage in stages.stems {
+        result.stems.push(Changed::new(stage, changes));
+    }
+    for stage in stages.analyses {
+        result.analyses.push(Changed::new(stage, changes));
+    }
+    result
 }
 
 struct Song {
@@ -96,21 +112,7 @@ impl Song {
     fn run(&self, changes: &[(StageId, Change)]) -> Result<Outcome> {
         let source = self.dir.path().join("song.wav");
         let request = self.request(&source);
-        let change = |id| changes.iter().find(|(stage, _)| *stage == id).map(|c| c.1);
-        let standard = Stages::standard(request.stems);
-        let mut stages = Stages {
-            stems: Vec::new(),
-            analyses: Vec::new(),
-        };
-        for stage in standard.stems {
-            let change = change(stage.id());
-            stages.stems.push(Box::new(Changed { change, stage }));
-        }
-        for stage in standard.analyses {
-            let change = change(stage.id());
-            stages.analyses.push(Box::new(Changed { change, stage }));
-        }
-
+        let stages = changed(Stages::standard(request.stems), changes);
         let mut events = Vec::new();
         let result = run(&self.projects(), &request, &stages, &mut |event| {
             events.push(event);
@@ -250,15 +252,7 @@ fn dependants_stay_pending_until_they_ran() {
     let newer = (Beats, Change::Version(2));
     let source = song.dir.path().join("song.wav");
     let request = song.request(&source);
-    let mut stages = Stages::standard(request.stems);
-    let beats = stages.analyses.remove(1);
-    stages.analyses.insert(
-        1,
-        Box::new(Changed {
-            change: Some(newer.1),
-            stage: beats,
-        }),
-    );
+    let stages = changed(Stages::standard(request.stems), &[newer]);
     // Stops the way Ctrl-C does: nothing after this point happens.
     let stopped = catch_unwind(AssertUnwindSafe(|| {
         run(&song.projects(), &request, &stages, &mut |event| {

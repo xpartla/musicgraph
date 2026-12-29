@@ -163,14 +163,19 @@ impl Run {
     /// been looked at before.
     fn is_current(&self, stage: &dyn Stage) -> bool {
         self.are_inputs_done(stage)
-            && self.manifest.is_done(stage.id())
-            && self.manifest.stages.get(&stage.id()).is_some_and(|record| {
-                record.version == stage.version() && record.outputs == self.workspace.outputs(stage)
-            })
+            && self.manifest.is_done(stage.about().id)
+            && self
+                .manifest
+                .stages
+                .get(&stage.about().id)
+                .is_some_and(|record| {
+                    record.version == stage.about().version
+                        && record.outputs == self.workspace.outputs(stage)
+                })
     }
 
     fn are_inputs_done(&self, stage: &dyn Stage) -> bool {
-        let mut inputs = stage.inputs().iter();
+        let mut inputs = stage.about().inputs.iter();
         inputs.all(|input| self.manifest.is_done(*input))
     }
 
@@ -180,11 +185,11 @@ impl Run {
             _ => BTreeMap::new(),
         };
         let record = Record {
-            version: stage.version(),
+            version: stage.about().version,
             status,
             outputs,
         };
-        self.manifest.stages.insert(stage.id(), record);
+        self.manifest.stages.insert(stage.about().id, record);
     }
 
     fn save(&self) -> Result<()> {
@@ -197,7 +202,7 @@ impl Run {
         progress: &mut dyn FnMut(ProgressEvent),
     ) -> Result<()> {
         for stage in stages {
-            let id = stage.id();
+            let id = stage.about().id;
             if self.manifest.is_done(id) {
                 continue;
             }
@@ -229,7 +234,7 @@ impl Run {
         let mut waiting: Vec<&(dyn Stage + Sync)> = stages
             .iter()
             .map(|stage| &**stage as &(dyn Stage + Sync))
-            .filter(|stage| !self.manifest.is_done(stage.id()))
+            .filter(|stage| !self.manifest.is_done(stage.about().id))
             .collect();
         thread::scope(|scope| {
             let (sender, messages) = mpsc::channel();
@@ -240,7 +245,7 @@ impl Run {
                     .partition(|stage| self.are_inputs_done(*stage));
                 waiting = blocked;
                 for stage in ready {
-                    let id = stage.id();
+                    let id = stage.about().id;
                     progress(started(id));
                     running += 1;
                     let sender = sender.clone();
@@ -276,7 +281,7 @@ impl Run {
         result: std::result::Result<(), String>,
         progress: &mut dyn FnMut(ProgressEvent),
     ) -> Result<()> {
-        let id = stage.id();
+        let id = stage.about().id;
         self.outcome.ran.push(id);
         let message = match result {
             Ok(()) => {
