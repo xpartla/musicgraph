@@ -1487,6 +1487,7 @@ name = "mg-dsp"
 version = "0.1.0"
 dependencies = [
  "mg-core",
+ "mg-io",
  "proptest",
  "realfft",
  "symphonia",
