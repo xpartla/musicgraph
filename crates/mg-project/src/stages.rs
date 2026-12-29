@@ -345,7 +345,8 @@ impl Stage for Pitch {
 
 const BEATS_STAGE: About = About {
     id: StageId::Beats,
-    version: 1,
+    // 2: beats are tracked. Version 1 always gave an empty grid.
+    version: 2,
     inputs: &[StageId::Separate],
     files: &[BEATS],
 };
