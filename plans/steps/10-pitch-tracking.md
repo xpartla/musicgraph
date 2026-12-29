@@ -1,6 +1,6 @@
 # Step 10 — Pitch tracking
 
-Status: todo
+Status: done
 Wave: 2 · Depends on: 04 · Parallel with: 05, 08, 09, 15
 Owns: `crates/mg-analysis/src/pitch.rs` (and a `pitch/` submodule directory if needed)
 
@@ -49,9 +49,84 @@ Using `mg-core::testsignal`:
 - Guitar stems contain chords. The tracker will lock on or drop out; low
   confidence there is the correct behaviour, and the UI draws gaps.
 
+## Contract changes
+
+- `PitchConfig::for_range(fmin, fmax)`, a `const fn` that gives the framing of
+  task 2. Additive; `mg-project` uses it.
+
 ## Decisions
 
-(fill in: crate used or own implementation, and why)
+**For steps 16 and 18 (using the results)**
+
+- Frame `i` is centred on `i · hop_s`, and there is one for every hop that starts
+  inside the signal. No offset has to be added.
+- `f0_hz` is 0.0 exactly where `confidence` is below 0.5, so either can be tested.
+  An unvoiced frame can have a confidence of up to 0.49.
+- The confidence is the probability that the frame has *some* pitch in the range,
+  not that the chosen one is right.
+- `vibrato` gives one estimate per frame, for the middle of a window of 0.5 s that
+  has to be voiced throughout. There is none in the first and last quarter of a
+  second of a note, nor near a gap. It takes 0.4 s for ten minutes: call it once,
+  not for every picture.
+- The depth of a vibrato comes out a little too small, because the tracker
+  averages over its window. This is worst for a fast vibrato on the bass, whose
+  window is twice as long.
+
+**How it works**
+
+- **Own implementation, with `realfft`.** Two crates were read:
+  - `pyin` 1.2.0 (MIT, last release July 2024) is a port of librosa. It rounds every
+    pitch to a bin, 10 cents wide by default, panics on a range that makes no
+    sense, and its matrix of transitions is private, so the octave guard of task 4
+    cannot be added.
+  - `pyin-rs` 0.1.0 (MIT, one release) looks at one buffer at a time and has no
+    contour.
+- **No threshold steps.** The usual form tries 100 thresholds. Here the weight of the
+  thresholds that choose a trough is taken straight from the distribution, which
+  is exact and needs no table.
+- **The path runs over the candidates themselves**, not over pitch bins, so the pitch
+  keeps its full precision. Steady tones are within 0.6 cents.
+- **The thresholds have a mean of 0.25**, where the paper uses 0.1 to 0.2. Separated
+  stems are not clean: with 0.15, the bass line of "Aces High" had 112 separate
+  runs in 30 s, with 0.25 it has 60 and the same notes. White noise is still
+  100 % unvoiced.
+- **A candidate outside the range keeps its share of the probability.** Otherwise a
+  note above `fmax` would be shown an octave lower.
+- **The level of a frame is that of its quieter half**, around its mean. A note then
+  starts at its first sample rather than half a window before it, and a constant
+  offset does not count as sound.
+- **At the ends of the signal** the first and last whole windows are used, so a tone
+  is voiced from the first frame on.
+- **The octave guard is only moderate** (2 on top of 3 for any leap). With 4, the path
+  put an unvoiced frame into the middle of a true octave leap. It still corrects
+  errors of a few frames.
+- **Threads** share the frames; the path is found afterwards over all of them, so
+  the number of threads makes no difference.
+- **Outside "Owns":** `mg-analysis` depends on `realfft`, and for the test with real stems
+  on `mg-io` and `mg-separate` (tests only). In `mg-project`, the pitch stage is
+  now version 2 and uses `PitchConfig::for_range`; the ranges and windows are the
+  same as before.
+
+**Known limits**
+
+- A tone with a weak fundamental and no other odd harmonics (third, fifth and so on)
+  is nearly the same as one an octave higher, and is reported as that.
+- Distorted guitar chords are mostly unvoiced, as the notes above expect.
+
+**Measured** (release build, 16 threads)
+
+- Ten minutes of mono audio: 0.5 s with a window of 2048, 1.0 s with 4096.
+- Real stems, 1:00 to 1:10 of each recording. All values are in range, 1, 3 and 16
+  threads agree exactly, and halves tracked separately agree with the whole:
+
+  | Song | Stem | Voiced | Same in halves |
+  |---|---|---|---|
+  | Let It Die | bass / vocals / guitar | 7 / 15 / 64 % | 98.8 / 100 / 99.8 % |
+  | Aces High | bass / vocals / guitar | 82 / 51 / 0 % | 99.5 / 99.8 / 100 % |
+- Ran the program in tmux on the first 30 s of "Aces High" with separated stems
+  (`--stems`, `--no-audio`, a temporary cache): it starts and quits with status 0,
+  and the three pitch files have 2584 frames each, 82 % (bass), 6 % (vocals) and
+  5 % (guitar) of them voiced. Nothing on screen shows the pitch before step 16.
 
 - Note from step 09: raise the `version` of the `Pitch` stage in
   `crates/mg-project/src/stages.rs` in the same pull request. Otherwise songs
