@@ -141,13 +141,12 @@ pub fn compute_range(
 fn thin(mono: &[f32], frames: Range<usize>) -> Vec<f32> {
     let mut filter = vec![1.0_f32];
     for _ in 0..4 {
-        let mut wider = vec![0.0; filter.len() + THINNING - 1];
-        for (i, x) in filter.iter().enumerate() {
-            for y in &mut wider[i..i + THINNING] {
-                *y += x / THINNING as f32;
-            }
-        }
-        filter = wider;
+        let average = |i: usize| {
+            let from = (i + 1).saturating_sub(THINNING);
+            let to = i.min(filter.len() - 1);
+            filter[from..=to].iter().sum::<f32>() / THINNING as f32
+        };
+        filter = (0..filter.len() + THINNING - 1).map(average).collect();
     }
     let first = (frames.start * HOP) as isize - (LONG_WINDOW * THINNING / 2) as isize;
     let count = frames.len() * HOP / THINNING + LONG_WINDOW;
