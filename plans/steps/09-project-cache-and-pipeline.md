@@ -1,6 +1,6 @@
 # Step 09 — Project cache and pipeline
 
-Status: todo
+Status: done
 Wave: 2 · Depends on: 02 · Parallel with: 05, 08, 10, 15
 Owns: `crates/mg-project/`
 
@@ -69,4 +69,74 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
 
 ## Decisions
 
-(fill in)
+**For step 14 (using this crate)**
+
+- `Cache::from_env()?.run(&request, &mut |event| printer.show(&event))` does the
+  work and returns `Outcome { dir, ran, failed }`; `load(&outcome.dir)` returns
+  `ProjectData`. The crate documentation has a complete example.
+- `ProjectData` does not hold the original mix, and the cache does not either: the
+  layout has no place for it, and 16 bits would clip what goes beyond full scale.
+  The app decodes the song itself. Pass that buffer as `Request::mix` and it is
+  not decoded twice.
+- An analysis that fails does not make `run` fail. It is listed in
+  `Outcome::failed` and tried again by the next run. Only missing stems are an
+  error.
+- When everything is cached, the callback is never called and the separator is
+  not used. If creating the real separator is slow or downloads the model, do it
+  inside `separate` in a small wrapper, or a warm start pays for it too.
+- Imported stems are aligned with the whole song, so `--from/--to` cuts them as
+  well. They are cut or filled with silence to the length of the mix.
+
+**For steps 10 to 13 (the analyses)**
+
+- The stubs' empty results are cached like real ones. A step that fills in an
+  analysis must raise the `version` of its stage in
+  `crates/mg-project/src/stages.rs` (one number), or songs analysed before keep
+  their empty result. The same holds for any later change of a result, and for
+  the separation. Their step files say so too.
+- Chords depend on the beats, so they run again after them. They are given no
+  beats if that file is damaged.
+- A stage whose stems are missing is done without writing a file, and loads as
+  `None`: no drum hits without drums, no chords without guitar and other.
+
+**How it works**
+
+- Key: blake3 of (blake3 of the file, start, end, model id). For imported stems,
+  a hash of the stem files takes the place of the model id, so changed stems make
+  another project. The range is compared as numbers: "to the end" and the exact
+  length of the song are two projects.
+- The manifest records the size of every file a stage wrote. That also finds
+  shortened files, without reading them. Damage that keeps the size is only
+  noticed by the loader.
+- Stages that have to run are marked pending, and their files deleted, before the
+  first one starts. Files are written under a temporary name and then renamed.
+  So a run can be stopped at any point.
+- Analyses read their stems from the cache, not from memory: a continued run
+  gives the same bytes as one in one go, and the stems do not stay in memory.
+- The four analyses run at the same time where their inputs allow it. Decoding
+  and separating stay on the calling thread, because `Separator` does not promise
+  to work on another. The pitch of the three stems is tracked one after the other
+  to limit memory.
+- A panic in a stage counts as its failure.
+- A second run on the same song, also from another process, waits. It uses a lock
+  on the project folder itself, so there is no extra file.
+- `clear_cache()` is `Cache::clear()`. It deletes `projects/` and keeps the models.
+
+**Observed** (release build, `FakeSeparator`, "02 - Let It Die.mp3")
+
+- 20 s range: 0.28 s, second run a cache hit after 0.01 s, loaded in 0.05 s. One
+  line for each of the six stages. The folder has the layout of PLAN.md section 4.
+- Whole song (4:05) in tmux, stopped with Ctrl-C while separating:
+
+  ```text
+  decode    done
+  separate   33 %
+  ^C
+  ```
+
+  The manifest then had decode as done and the rest as pending, and `stems/` was
+  empty. The next run did not repeat the decode stage and ran the other five in
+  2.9 s. (The separation still reads the song again, since decoded audio is not
+  kept.) After that, a cache hit after 0.01 s, loaded in 0.5 s, 511 MB at most.
+- Two imported stems with "Aces High" (4:29): 1.7 s, then a cache hit after
+  0.05 s.
