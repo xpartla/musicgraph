@@ -109,9 +109,10 @@ error state, and a failed attempt no longer renders. An error that the device ca
 recover from counts only if no block follows it within a second, measured from the
 error or from the start of the device, whichever is later.
 
-**Sound on WSL2.** `cpal` 0.18 has a native PulseAudio host. Backends are tried in
-this order: native PulseAudio, ALSA's `pulse` plugin, ALSA default. No
-`~/.asoundrc` is needed.
+**Sound on WSL2.** `cpal` 0.18 has a native PulseAudio host. Outputs are tried in
+this order: ALSA's `pulse` plugin, native PulseAudio, ALSA default. No
+`~/.asoundrc` is needed. (Until v0.2.0 the native host came first; see the next
+paragraph.)
 
 - The native host fails while there is no `~/.config/pulse/cookie`: the client
   sends an empty cookie and the server hangs up. That was the case on the
@@ -122,6 +123,17 @@ this order: native PulseAudio, ALSA's `pulse` plugin, ALSA default. No
 - WSLg's reported latency is not steady: about 110 ms on the native route, but it
   grew by up to 0.5 s in some runs, mostly on the ALSA route. The clock follows it.
   Whether that matches what is heard needs a person.
+
+**Fixed for v0.2.0: playback froze on WSLg, with no message.** Through the native
+host the position stood still or crept (0.7 s in 20 s) in some runs, and only
+fragments were heard. The server's buffer for the stream was empty, and no error was
+reported. ALSA's plugin played the same file steadily each time, so it now comes
+first (`every_output_is_tried_until_one_works`). Why the native client freezes is not
+known. A device that asks for less than half of real time over 4 s now counts as
+failed, `PlaybackError::NotResponding`, and the program says so and goes on in
+silence (`a_device_that_silently_stops_asking_is_reported_once_and_closed` and the
+tests after it). It is closed on a thread of its own, since closing waits for the
+server.
 
 **Outside "Owns"**: one mutation exclusion with its reason in `mutants.toml`.
 
