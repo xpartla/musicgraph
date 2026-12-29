@@ -47,7 +47,7 @@ wrong model for strummed chords; this is the right one.
 - **Confidence is small by definition.** Two triads can share two of their three
   notes, so the margin of a perfect triad is 0.33. The clean
   synthetic progression in the tests has 0.07 to 0.09, the two real recordings 0
-  to 0.07. Only silence has 1. Do not hide
+  to 0.08. Only silence has 1. Do not hide
   chords below a fixed limit such as 0.5; if weak ones should look weaker, scale
   by about 0.1.
 - 0.00 means that another label fits as well. That is usual for power chords and
@@ -80,12 +80,19 @@ wrong model for strummed chords; this is the right one.
 **Observed**
 
 - Ten minutes take 0.5 s in release.
-- Real stems without beats (the beat grid is still a stub here), "02 - Let It
-  Die.mp3" from 2:00 to 2:30: G, then twice the sequence D#, C, D, with a short
-  Fm. "Aces High" from 0:20 to 0:50: 20 segments, mostly Am, G, C and D. Whether
-  these are the right chords needs a person.
-- tmux, 160×45, `--no-audio`, both of these ranges with their cached stems: only
-  the chords were missing and were found on opening. The program showed its
+- Real stems with the beats of step 11, "02 - Let It Die.mp3" from 2:00 to 2:30:
+  10 segments, every change on a beat. "Aces High" from 0:20 to 0:50: 17 segments,
+  every change on a beat. Whether these are the right chords needs a person.
+
+  ```text
+  0.00 G, 11.27 D#, 13.64 C, 17.51 D, 18.97 D#, 21.38 Fm, 22.34 C, 25.25 D, 26.70 D#, 29.12 C
+
+  0.00 Fm, 1.90 A, 2.84 E, 5.32 C, 8.38 G, 9.37 Am, 12.31 Cm, 13.28 Am, 15.69 Cm, 17.15 Am,
+  20.01 G, 23.80 F#m, 25.67 G, 27.51 D, 28.42 E, 28.89 F#, 29.36 Dm
+  ```
+
+- tmux, 160×45, `--no-audio`, both ranges with their cached stems: beats and
+  chords were found on opening, without separating again. The program showed its
   lanes as before and ended with `exit=0`. Nothing on screen shows chords yet.
 
 - Note from step 09: raise the `version` of the `Chords` stage in
