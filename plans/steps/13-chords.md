@@ -45,9 +45,8 @@ wrong model for strummed chords; this is the right one.
 - The segments always reach from 0 to the end of the range, `"N"` included. Only
   an empty signal has none.
 - **Confidence is small by definition.** Two triads can share two of their three
-  notes, so the margin of a perfect triad is 0.33. The clean
-  synthetic progression in the tests has 0.07 to 0.09, the two real recordings 0
-  to 0.08. Only silence has 1. Do not hide
+  notes, so the margin of a perfect triad is 0.33. Clean
+  synthetic close triads have 0.12 on average, the two real recordings 0 to 0.08. Only silence has 1. Do not hide
   chords below a fixed limit such as 0.5; if weak ones should look weaker, scale
   by about 0.1.
 - 0.00 means that another label fits as well. That is usual for power chords and
