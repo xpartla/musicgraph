@@ -143,6 +143,13 @@ sinusoid::residual_db(original: &[f32], model: &[f32]) -> f32
 sinusoid::format_equation(partials: &[Partial], max_width: usize) -> String
 ```
 
+Added by step 15 (nothing existing changed):
+
+```rust
+sinusoid::frame_residual_db(window: &[f32], sr: u32, k: usize) -> f32
+sinusoid::harmonic_amplitudes(window: &[f32], sr: u32, f0: f32, n: usize) -> Vec<f32>
+```
+
 Cache layout:
 
 ```text

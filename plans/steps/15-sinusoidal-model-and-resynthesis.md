@@ -1,6 +1,6 @@
 # Step 15 — Sinusoidal model and resynthesis
 
-Status: todo
+Status: done
 Wave: 2 · Depends on: 04 · Parallel with: 05, 08, 09, 10
 Owns: `crates/mg-analysis/src/sinusoid.rs`
 
@@ -58,6 +58,59 @@ measure what is left over. Step 18 wires this into the UI and the engine.
 - For time-varying frequency the correct phase is the integral of frequency;
   within one short window, constant frequency is the stated approximation.
 
+## Contract changes
+
+Additive only, also in `plans/PLAN.md` section 4: `sinusoid::frame_residual_db`
+and `sinusoid::harmonic_amplitudes`, the functions of tasks 4 and 6.
+
 ## Decisions
 
-(fill in)
+- **A main lobe is every bin within 2.0 bins of the refined peak frequency**, not
+  the loudest bin and two on each side. That second reading takes in one side
+  lobe on one side only, and a sine between two bins then stays at −52 dB.
+- **A pure sine at K = 1:** 440 Hz, the signal of the acceptance list, leaves
+  −61.9 dB. Over 60 frequencies from 440 to 462 Hz the worst is −59.1 dB. That is
+  the limit of 4096/1024 frames with ±2 bins; wider lobes make it worse.
+- **More terms can cost a trace.** Each frame gets closer with every term, and so
+  `frame_residual_db` never grows with K; the test is exact. In `resynthesize` the
+  frames overlap, and what one leaves out can cancel what its neighbour leaves
+  out. In about 23 000 comparisons on random signals 1.4 % rose, by at most
+  0.0027 % of the signal's energy. The property test allows 0.01 %. On the ten harmonics there is no rise.
+- **All peaks give the input back.** Between peaks lie bins that belong to none, so
+  a frame with fewer than K peaks is kept whole. Noise needs between 512 and 900 peaks.
+- **Ends of the signal.** `resynthesize` pads both ends. If up to 32 partials
+  describe the outermost 1024 samples to better than −20 dB, the padding continues
+  them; otherwise it is silent. Without this a tone that is cut off at the ends
+  of the range could not be one sinusoid there.
+- **Side lobes are not partials.** Zero-padding makes them show up as peaks.
+  `analyze_frame` drops a peak that is no higher than the side lobes of the
+  stronger ones at that place, and anything 100 dB below the strongest. A pure sine
+  is therefore one term for any K.
+- **Speed:** ten minutes of noise take 0.6 s at K = 1 and 1.0 s at K = 64, on up to
+  four threads (2.4 s at K = 64 on one, over the limit). Spectra are held for 6 s
+  of sound per thread. The three per-picture functions together take 2.7 ms for
+  4095 samples and K = 64.
+- **For step 18:**
+  - `frame_residual_db` counts side lobes as missing. With a whole number of
+    periods, a pure sine gives −78 dB (440 Hz, 401 samples). With the fixed 20 ms
+    window it gives −34 dB.
+  - `format_equation` has two decimals, as specified, so in a quiet stem terms
+    can read `0.00`.
+  - Phases use the minus sign `−` (U+2212). A line that does not fit even without
+    terms is cut and ends in `…`.
+  - The offset of a signal (0 Hz) is never a term.
+- **Outside "Owns":** `mg-analysis` has `mg-io` and `mg-separate` as
+  dev-dependencies, because the real-recordings test needs real stems. The test
+  separates ten seconds of each recording, so it loads the model.
+- **Real recordings**, seconds 60 to 70, residual in dB at K = 1, 8, 64:
+
+  | Stem | Let It Die | Aces High |
+  |---|---|---|
+  | drums | −0.2, −0.9, −3.7 | −3.6, −6.5, −9.4 |
+  | bass | −1.6, −3.7, −6.5 | −5.9, −19.8, −20.9 |
+  | other | −5.6, −10.0, −11.8 | −0.3, −0.8, −1.3 |
+  | vocals | −2.8, −6.3, −10.7 | −3.1, −9.1, −13.4 |
+  | guitar | −5.2, −15.2, −22.4 | −1.1, −3.7, −13.3 |
+  | piano | −2.1, −4.8, −7.5 | −1.1, −2.2, −3.4 |
+
+- No tmux run: this step has no "End-to-end" section and nothing on screen.
