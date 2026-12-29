@@ -38,9 +38,12 @@ impl Cache {
     /// Does whatever work on a song has not been done before.
     ///
     /// `progress` is called on this thread, and only for stages that run: when
-    /// everything is in the cache already, it is never called. A second run on
-    /// the same song at the same time, also from another process, waits for the
-    /// first.
+    /// everything is in the cache already, it is not called. The exception is a
+    /// second run on the same song at the same time, also from another process.
+    /// It waits for the first, and says so as progress of [`StageId::Decode`],
+    /// which then ends even if that stage does not have to run.
+    ///
+    /// [`StageId::Decode`]: crate::StageId::Decode
     ///
     /// Fails when there are no stems in the end. An analysis that fails is
     /// listed in [`Outcome::failed`] instead, and tried again by the next run.
