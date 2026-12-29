@@ -395,7 +395,8 @@ impl Stage for Drums {
 
 const CHORDS_STAGE: About = About {
     id: StageId::Chords,
-    version: 1,
+    // 2: chords are found. Version 1 always gave an empty list.
+    version: 2,
     inputs: &[StageId::Separate, StageId::Beats],
     files: &[CHORDS],
 };

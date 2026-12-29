@@ -1,6 +1,6 @@
 # Step 13 — Chords
 
-Status: todo
+Status: done
 Wave: 3 · Depends on: 05 · Parallel with: 11, 12, 14
 Owns: `crates/mg-analysis/src/chords.rs`
 
@@ -40,7 +40,53 @@ wrong model for strummed chords; this is the right one.
 
 ## Decisions
 
-(fill in)
+**For step 17 (showing the chords)**
+
+- The segments always reach from 0 to the end of the range, `"N"` included. Only
+  an empty signal has none.
+- **Confidence is small by definition.** Two triads can share two of their three
+  notes, so the margin of a perfect triad is 0.33. The clean
+  synthetic progression in the tests has 0.07 to 0.09, the two real recordings 0
+  to 0.07. Only silence has 1. Do not hide
+  chords below a fixed limit such as 0.5; if weak ones should look weaker, scale
+  by about 0.1.
+- 0.00 means that another label fits as well. That is usual for power chords and
+  riffs.
+
+**How it works**
+
+- Chroma from E2 to C6 (MIDI 40 to 84), averaged from beat to beat. Before the
+  first and after the last beat, blocks of 0.25 s fill the rest. Beats that are
+  not in order or outside the song do no harm.
+- "N" wins when the RMS of a block is below -60 dB, or when no triad has a
+  similarity above 0.55. A flat profile has 0.5. With 0.65, which looked safer,
+  most of the riffs in both recordings had no chord.
+- The Viterbi decoding weighs each block by its length and takes 0.04 (seconds
+  times similarity) for each change. So the smoothing is the same for any
+  tempo and without beats. This is the self-transition bias of the task.
+- If the smoothing keeps a label although another fits better, that block counts
+  with a negative margin. The average is never shown below 0.
+- The stage is now version 2, so songs with the empty result are analysed again.
+- **Outside "Owns":** the `Chords` version in `stages.rs` (see the note below), and
+  `mg-io` and `mg-separate` as dev-dependencies of `mg-analysis`, for the test on
+  real stems.
+
+**Known limits**
+
+- No correction for songs tuned between two semitones.
+- Close triads around C3 melt together in the semitone rows (step 05), which
+  lowers the confidence.
+
+**Observed**
+
+- Ten minutes take 0.5 s in release.
+- Real stems without beats (the beat grid is still a stub here), "02 - Let It
+  Die.mp3" from 2:00 to 2:30: G, then twice the sequence D#, C, D, with a short
+  Fm. "Aces High" from 0:20 to 0:50: 20 segments, mostly Am, G, C and D. Whether
+  these are the right chords needs a person.
+- tmux, 160×45, `--no-audio`, both of these ranges with their cached stems: only
+  the chords were missing and were found on opening. The program showed its
+  lanes as before and ended with `exit=0`. Nothing on screen shows chords yet.
 
 - Note from step 09: raise the `version` of the `Chords` stage in
   `crates/mg-project/src/stages.rs` in the same pull request. Otherwise songs
