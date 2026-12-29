@@ -156,7 +156,8 @@ impl Workspace {
 
     fn write_stem(&self, id: StemId, audio: &AudioBuffer) -> Result<(), StageError> {
         replace(&self.dir.join(stem_file(id)), |path| {
-            Ok(mg_io::wav::write_i16(path, audio)?)
+            // A stem can go beyond full scale, which 16 bits would clip.
+            Ok(mg_io::wav::write_f32(path, audio)?)
         })
     }
 
@@ -223,8 +224,7 @@ const DECODE_STAGE: About = About {
     id: StageId::Decode,
     version: 1,
     inputs: &[],
-    // Nothing is kept: a song decodes in a moment, and rounded to 16 bits it
-    // would not be the original any more.
+    // Nothing is kept: a song decodes in a moment.
     files: &[],
 };
 
@@ -243,7 +243,8 @@ impl Stage for Decode {
 
 const SEPARATE_STAGE: About = About {
     id: StageId::Separate,
-    version: 1,
+    // 2: stems are kept as 32-bit float. Version 1 clipped them to 16 bits.
+    version: 2,
     inputs: &[StageId::Decode],
     files: &[
         "stems/vocals.wav",
@@ -489,7 +490,7 @@ mod tests {
         fs::write(stems.join("notes.txt"), b"mine").unwrap();
         assert_eq!(
             project.outputs(&stage),
-            BTreeMap::from([("stems/bass.wav".to_owned(), 44 + 16)])
+            BTreeMap::from([("stems/bass.wav".to_owned(), 68 + 32)])
         );
         project.remove_outputs(&stage).unwrap();
         assert!(project.outputs(&stage).is_empty());

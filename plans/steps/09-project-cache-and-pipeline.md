@@ -45,7 +45,7 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
 - Bumping a stage version reruns that stage and its dependants only.
 - `import_stems` with three of six stems present loads those three.
 - A corrupt `manifest.json` triggers a rebuild, not a crash.
-- Stems written to the cache are 44.1 kHz stereo 16-bit WAV and the same
+- Stems written to the cache are 44.1 kHz stereo 32-bit float WAV and the same
   length as the source range.
 - Full pipeline on a 10 s test signal with `FakeSeparator` completes and
   `load` returns a populated `ProjectData`.
@@ -65,7 +65,14 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
 ## Notes
 
 - Do not touch the `musicgraph` binary; step 14 wires this crate into the app.
-- Cache size: about 10 MB per minute per stem. Add a `clear_cache()` helper.
+- Cache size: about 21 MB per minute per stem. Add a `clear_cache()` helper.
+
+## Contract changes
+
+- The stems in the cache are 32-bit float WAV files instead of 16-bit ones (cache
+  layout in PLAN.md section 4). Not additive; the user approved exactly this
+  change. `mg_io::wav::write_f32` was added for it. `write_i16` stays as it was
+  and still writes the file of `--record-output`.
 
 ## Decisions
 
@@ -75,9 +82,8 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
   work and returns `Outcome { dir, ran, failed }`; `load(&outcome.dir)` returns
   `ProjectData`. The crate documentation has a complete example.
 - `ProjectData` does not hold the original mix, and the cache does not either: the
-  layout has no place for it, and 16 bits would clip what goes beyond full scale.
-  The app decodes the song itself. Pass that buffer as `Request::mix` and it is
-  not decoded twice.
+  layout has no place for it. The app decodes the song itself. Pass that buffer as
+  `Request::mix` and it is not decoded twice.
 - An analysis that fails does not make `run` fail. It is listed in
   `Outcome::failed` and tried again by the next run. Only missing stems are an
   error.
@@ -106,6 +112,14 @@ pre-separated stems, which bypasses the model and gives a ground-truth path.
   a hash of the stem files takes the place of the model id, so changed stems make
   another project. The range is compared as numbers: "to the end" and the exact
   length of the song are two projects.
+- Stems are kept as 32-bit float. They were 16-bit files at first, which clipped
+  stems louder than full scale (the drums of one whole song reach 1.33), and
+  imported stems in the same way. The separation is now version 2, so songs cached
+  before are separated again. Tests:
+  `stems_beyond_full_scale_come_back_unchanged`,
+  `imported_stems_beyond_full_scale_come_back_unchanged` and
+  `stems_cached_as_16_bits_are_separated_again`. The stems of a song of 4:05 grew
+  from 260 to 519 MB on disk. Loading them needs 500 MB of memory, as before.
 - The manifest records the size of every file a stage wrote. That also finds
   shortened files, without reading them. Damage that keeps the size is only
   noticed by the loader.
