@@ -21,7 +21,9 @@ install -m 644 README.md "$stage/$name/"
 for licence in LICENSE* LICENCE* COPYING*; do
   if [[ -f $licence ]]; then install -m 644 "$licence" "$stage/$name/"; fi
 done
-# Runtime libraries: none yet. The step that adds one installs it here.
+# ONNX Runtime is loaded from the program's own folder, together with its licence
+# texts. mg-separate knows the version and the checksum.
+cargo run --release --locked --quiet --package mg-separate --example install_runtime -- "$stage/$name"
 
 tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
 (cd "$out" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256" && sha256sum --check "$name.tar.gz.sha256")

@@ -10,14 +10,22 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+flate2 = "1.2.0"
 mg-core.workspace = true
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "tracing", "load-dynamic", "api-31"] }
-realfft = "3.5.1"
+# No downloaded static library: it does not link on Ubuntu 22.04. `tracing` keeps
+# the runtime's messages off the terminal.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "tracing", "load-dynamic", "api-28"] }
 sha2 = "0.11.3"
-thiserror = "2.0.27"
+tar = { version = "0.4.47", default-features = false }
 ureq = "3.6.1"
 
 [dev-dependencies]
 hound = "3.5.1"
+mg-io.workspace = true
 proptest = "1.12.0"
 tempfile = "3.27.0"
+
+[features]
+# Runs the model on an NVIDIA GPU. Needs CUDA, cuDNN and a GPU build of ONNX
+# Runtime, none of which is downloaded; see src/runtime.rs.
+cuda = ["ort/cuda"]

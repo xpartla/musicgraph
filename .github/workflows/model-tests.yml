@@ -1,0 +1,70 @@
+name: Model tests
+
+# The tests that run the separation model. It is a large download, so they are
+# not part of ci.yml.
+on:
+  pull_request:
+    paths:
+      - crates/mg-separate/**
+      - .github/workflows/model-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  model:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Which model?
+        id: model
+        run: |
+          hash="$(sed -n '/static HTDEMUCS_6S/,/^};/s/.*sha256: "\([0-9a-f]*\)".*/\1/p' crates/mg-separate/src/model.rs)"
+          [[ ${#hash} == 64 ]] || { echo "no checksum found in model.rs" >&2; exit 1; }
+          echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/musicgraph/models
+          key: separation-model-${{ steps.model.outputs.hash }}
+      - name: Model tests
+        run: cargo test -p mg-separate -- --ignored --nocapture
+
+      # What a user of the release archive has: the program's folder with the
+      # library in it, and nothing that this job has built or downloaded.
+      - name: The packaged library works without the build tree
+        run: |
+          scripts/package-release.sh
+          mkdir "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/home"
+          tar -xzf target/dist/*.tar.gz -C "$RUNNER_TEMP/unpacked" --strip-components 1
+          cargo build --release --locked -p mg-separate --example separate
+          cp target/release/examples/separate "$RUNNER_TEMP/unpacked/"
+          mkdir -p "$RUNNER_TEMP/home/musicgraph"
+          mv ~/.cache/musicgraph/models "$RUNNER_TEMP/home/musicgraph/"
+          mv target "$RUNNER_TEMP/target-away"
+          cd "$RUNNER_TEMP/unpacked"
+          ls -l
+          ./musicgraph --version
+          # One second of a 16-bit stereo square wave.
+          { printf 'RIFF\x34\xb1\x02\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\x10\xb1\x02\x00'
+            for _ in $(seq 441); do printf '\x00\x10%.0s' {1..100}; printf '\x00\xf0%.0s' {1..100}; done; } >tone.wav
+          XDG_CACHE_HOME="$RUNNER_TEMP/home" ./separate tone.wav stems
+          [[ ! -e "$RUNNER_TEMP/home/musicgraph/runtime" ]] || { echo "the library was downloaded again" >&2; exit 1; }
+          mv "$RUNNER_TEMP/target-away" "$GITHUB_WORKSPACE/target"
+          mv "$RUNNER_TEMP/home/musicgraph/models" ~/.cache/musicgraph/
