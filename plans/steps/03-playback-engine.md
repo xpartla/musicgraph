@@ -117,7 +117,7 @@ paragraph.)
 - The native host fails while there is no `~/.config/pulse/cookie`: the client
   sends an empty cookie and the server hangs up. That was the case on the
   development machine. The ALSA plugin works then, and its library creates the
-  file, so later runs use the native host.
+  file.
 - `tests/device.rs` (ignored; plays silence) passed on both routes. At blocks of
   1024 frames WSLg dropped out, at 2048 it did not once the machine was quiet.
 - WSLg's reported latency is not steady: about 110 ms on the native route, but it
@@ -132,8 +132,9 @@ first (`every_output_is_tried_until_one_works`). Why the native client freezes i
 known. A device that asks for less than half of real time over 4 s now counts as
 failed, `PlaybackError::NotResponding`, and the program says so and goes on in
 silence (`a_device_that_silently_stops_asking_is_reported_once_and_closed` and the
-tests after it). It is closed on a thread of its own, since closing waits for the
-server.
+tests after it). A device that failed for any reason is closed on a thread of its
+own, since closing waits for the server
+(`closing_a_device_that_failed_is_not_waited_for`).
 
 **Outside "Owns"**: one mutation exclusion with its reason in `mutants.toml`.
 

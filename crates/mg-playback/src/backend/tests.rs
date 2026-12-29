@@ -333,6 +333,8 @@ fn only_errors_that_end_the_stream_are_reported_and_only_once() {
         ErrorKind::DeviceNotAvailable,
         ErrorKind::HostUnavailable,
     ] {
+        // A device that failed is closed, so each error needs a new one.
+        let (mut backend, _, _calls) = start(working());
         report(kind, "first");
         report(kind, "second");
         let error = backend.take_error().unwrap().to_string();
@@ -509,13 +511,25 @@ fn time_in_which_the_program_was_stopped_does_not_count() {
 
 /// Closing a device can take as long as the sound server does not answer.
 #[test]
-fn closing_a_device_that_does_not_respond_is_not_waited_for() {
-    let (mut backend, _, _calls) = start(Script {
-        close_takes: Duration::from_secs(2),
-        ..working()
-    });
-    let from = backend.output.as_ref().unwrap().started;
-    let started = Instant::now();
-    assert!(watch(&mut backend, from, 60, 0).is_some());
-    assert!(started.elapsed() < Duration::from_secs(1));
+fn closing_a_device_that_failed_is_not_waited_for() {
+    // It fell silent, fell silent after an error, or said that it ended.
+    for kind in [
+        None,
+        Some(ErrorKind::Xrun),
+        Some(ErrorKind::DeviceNotAvailable),
+    ] {
+        let (mut backend, _, calls) = start(Script {
+            close_takes: Duration::from_secs(2),
+            ..working()
+        });
+        if let Some(kind) = kind {
+            report(kind, "failed");
+        }
+        let from = Instant::now();
+        assert!(watch(&mut backend, from, 60, 0).is_some());
+        drop(backend);
+        assert!(from.elapsed() < Duration::from_secs(1), "{kind:?}");
+        ask(0);
+        assert!(calls.try_recv().is_err(), "it would move the clock");
+    }
 }

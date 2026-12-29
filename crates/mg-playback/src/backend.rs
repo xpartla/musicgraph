@@ -63,9 +63,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Plays on the default output device.
 ///
 /// Tries ALSA's route to PulseAudio, then PulseAudio directly, then the ALSA
-/// default. Directly is not first because on WSLg that freezes: after the sound
-/// server has been idle, it soon stops asking for audio. The type parameter exists so that tests can supply a pretend sound
-/// system.
+/// default. Directly is not first because on WSLg the sound server then sometimes
+/// stops asking for audio, for a reason not known. The type parameter exists so
+/// that tests can supply a pretend sound system.
 pub struct CpalBackend<H: HostTrait = cpal::Host> {
     hosts: fn() -> Vec<H>,
     output: Option<Output<<H::Device as DeviceTrait>::Stream>>,
@@ -126,21 +126,19 @@ where
 {
     fn take_error_at(&mut self, now: Instant) -> Option<PlaybackError> {
         let output = self.output.as_mut()?;
-        let error = output.health.take_error(output.started, now);
-        if error.is_some() {
-            return error;
-        }
         let rendered = output.health.rendered.load(Ordering::Relaxed);
-        if !output.pace.too_slow(rendered, now) {
-            return None;
-        }
+        let too_slow = output.pace.too_slow(rendered, now);
+        let error = output
+            .health
+            .take_error(output.started, now)
+            .or_else(|| too_slow.then_some(PlaybackError::NotResponding))?;
         if let Some(Output { stream, health, .. }) = self.output.take() {
             health.abandoned.store(true, Ordering::Relaxed);
-            // Closing waits for the sound server, which does not answer.
+            // Closing waits for the sound server, which may not answer any more.
             // Without a thread to spare it is closed right here.
             let _ = std::thread::Builder::new().spawn(move || drop(stream));
         }
-        Some(PlaybackError::NotResponding)
+        Some(error)
     }
 }
 
