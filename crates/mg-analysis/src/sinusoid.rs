@@ -325,10 +325,11 @@ pub fn harmonic_amplitudes(window: &[f32], sr: u32, f0: f32, n: usize) -> Vec<f3
             if !(cycles > 0.0 && cycles < 0.5 && sum > 0.0) {
                 return 0.0;
             }
+            // Only the magnitude counts, so the direction of rotation does not.
             let bin: Complex<f64> = weighted
                 .iter()
                 .enumerate()
-                .map(|(i, x)| Complex::from_polar(*x, -TAU * cycles * i as f64))
+                .map(|(i, x)| Complex::from_polar(*x, TAU * cycles * i as f64))
                 .sum();
             (2.0 * bin.norm() / sum) as f32
         })
