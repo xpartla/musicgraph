@@ -86,7 +86,8 @@ version other than ours). The published accuracy may well be better, above all f
 downbeats. It is worth another look if those disappoint at the milestone review.
 
 **Outside "Owns":** `mg-analysis` has `mg-io` as a dev-dependency, to read the
-recordings, and the `Beats` stage has version 2 (see the note below).
+recordings. The `Beats` stage has version 2 (see the note below). A pipeline test took
+version 2 for a newer one than the real one; it now uses 7, like the test beside it.
 
 **Measured:** ten minutes of audio in 0.8 s in release (limit 5 s).
 
