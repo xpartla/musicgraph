@@ -978,8 +978,11 @@ mod tests {
     fn the_end_of_the_signal_is_no_fading() {
         let x = sine(4_000.0, 0.5, 1.0);
         let mut meter = Meter::new(&x, SR);
-        // Only the first few spectra after the hit are inside the signal.
-        close(meter.hit(0.89).total_fall_db, 0.0, 0.1);
+        // Only the first few spectra after the hit are inside the signal, or only one,
+        // whose window ends 8 ms before the end.
+        for t in [0.89, 0.92] {
+            close(meter.hit(t).total_fall_db, 0.0, 0.1);
+        }
         // None is, so it may have faded.
         assert!(meter.hit(0.95).total_fall_db > 40.0);
     }
