@@ -1,6 +1,6 @@
 # Step 14 — Multi-lane stems UI (milestone B)
 
-Status: todo
+Status: done
 Wave: 3 · Depends on: 08, 09 · Parallel with: 11, 12, 13
 Owns: `crates/musicgraph/src/{main,app,cli,lanes,clock}.rs`, `crates/musicgraph/src/views/{mod,overview}.rs`, `crates/musicgraph/tests/e2e_14_lanes.rs`, `crates/musicgraph/tests/e2e_08_shell.rs` (task 10 only), `crates/mg-dsp/src/envelope.rs` and `crates/mg-tui/src/envelope.rs` (additions only), and the snapshots of these files
 
@@ -170,11 +170,189 @@ and a seek.
 
 ## Contract changes
 
-- Planned, additive: the RMS queries of `EnvelopePyramid` and
-  `EnvelopeWidget::body`, as listed in PLAN.md section 4. Existing results and
-  signatures stay as they are, and so does step 04's limit of 200 ms for
-  building the pyramid of ten minutes.
+- Additive, as listed in PLAN.md section 4: `EnvelopePyramid::query_rms` and
+  `query_rms_into`, and `EnvelopeWidget::body`. Existing results and signatures
+  are unchanged. Building the pyramid of ten minutes takes 31 ms (limit 200 ms).
 
 ## Decisions
 
-(fill in: the exact `render_lane` signatures, `LaneData` and `ViewCtx` fields)
+### Contract for steps 16, 17 and 18
+
+One function per zoom and kind of lane, each in its own file:
+
+```rust
+// song.rs, phrase_drums.rs
+render_lane(frame: &mut Frame<'_>, plot: Rect, ctx: &ViewCtx<'_>, lane: &LaneData) -> Caption
+// phrase_pitched.rs, cycle.rs: with a `State: Default` of their own, kept per lane
+render_lane(frame: &mut Frame<'_>, plot: Rect, ctx: &ViewCtx<'_>, lane: &LaneData, state: &mut State) -> Caption
+// overlays.rs
+const RULER_ROWS: u16
+rows_above(ctx: &ViewCtx<'_>, lane: &LaneData) -> u16  // kept free between title and plot
+render(frame: &mut Frame<'_>, ctx: &ViewCtx<'_>, ruler: Rect, lanes: &[Placed<'_>])  // over the finished plots
+```
+
+- `ViewCtx { zoom, window: (t0, t1), columns, song_columns, cursor, focus, theme,
+  duration, full_scale, beats }`. `axis()` gives the time axis, `cursor_column()`
+  the column of the cursor, `parts_with_song(parts)` the dots or columns that hold
+  the song. In Phrase zoom the window can reach outside the song: draw nothing
+  there.
+- `LaneData { id, title, audio, envelope, peak, loudest, quiet, pitch, drums,
+  chords }`. The last three are `None` without a result, and a view must cope.
+- `Caption { readout, badge }` is what the title row shows on the right.
+- `State` is the place for `lanes::Tiles`: `Tiles::new(length, capacity, compute)`
+  and once per frame `view(window, duration)`, which never waits and gives `None`
+  for tiles that are not ready. Tiles are fixed stretches of the song. The next two
+  are requested ahead of time. A tile whose computation panics stays `None`.
+- `views::render_envelope` draws bars and body for any view that wants them.
+- The Cycle window starts at the displayed position.
+- Step 18 needs keys of its own (`e`, `k`), which means a small edit in `app.rs`.
+
+### Behaviour the plan left open
+
+- The body is not cut off where the peaks are lopsided and lower on one side.
+- A song whose loudest stem sample is at most -60 dB is drawn at its true size.
+  Stretching it to 95 % would show noise as music.
+- `+` also works as `=`, without shift. `↑/↓` stop at the first and last lane.
+- With lanes hidden, the header says how many and which key shows them.
+- The zoom level and the window length are in the status row, after the time.
+- Mute and solo are kept if the sound device fails.
+- The smoothed clock is pulled to the engine's with a time constant of 0.5 s, by
+  at most 40 % of the frame time. It follows any clock that never runs backwards.
+  A jump backwards without a seek is followed at once, which is what changing the
+  offset (step 19) will look like.
+- `separation.rs` is the one place that chooses the model. It shows the download
+  and "loading the model", for which the separator has no progress. A warm cache
+  touches neither the model nor its library.
+- The C library keeps much of the memory that a separation frees. Unless `--stems`
+  is given, the program therefore starts itself again right away in the same
+  process, with `MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` set to
+  131072. Values that the user has set stay. Process id, terminal, exit code and
+  Ctrl-C are not affected, because it replaces itself instead of starting a child.
+- Progress is cut to the width of a narrow terminal.
+- `Owns` leaves out `song.rs`, `phrase_pitched.rs`, `phrase_drums.rs`, `cycle.rs`
+  and `overlays.rs`, but task 5 asks for their first version, so they changed too.
+  `separation.rs` is new.
+- README.md still describes v0.1.0. The release has to correct it.
+
+### Measured (release build)
+
+- A frame of 200×50 with six lanes, at a new position each time: 1.3 ms (limit 8).
+- A second start reaches the screen in about 0.2 s for a 30 s range and 0.9 s for
+  a whole song.
+- Memory with the real model:
+
+  | Cold start | Peak | Held afterwards, also while playing |
+  |---|---|---|
+  | Let It Die, 1:00 to 1:30 | 1.04 GB | 181 MB |
+  | Aces High, 1:00 to 1:30 | 1.04 GB | 193 MB |
+  | Let It Die, all 245 s | 1.60 GB | 717 MB |
+
+  After a warm start the whole song takes 607 MB. Nearly all of that is the audio:
+  the mix and six stems as `f32` are 606 MB.
+
+### Seen in tmux
+
+160×45, `--no-audio`, both recordings from 1:00 to 1:30 and all of Let It Die, with
+stems from the real model.
+
+- Several lanes that clearly differ from each other. In Phrase zoom the shapes move
+  to the left, the cursor stays in its column, and single drum hits stand apart.
+- The overview strip follows the song: low through the quiet first half of Let It
+  Die, then tall. It marks the window and the position, also at the end of the song,
+  and nothing is drawn beyond the end.
+- `h`: from 1:00, Let It Die hides bass, other and piano ("3 quiet lanes hidden, h
+  shows"), and the key brings them back. The whole song hides only the piano. Aces
+  High from 1:00 hides two.
+- All lanes share one scale, so in the quiet half of Let It Die the bars are one to
+  three rows tall. In the loud half they take up most of the lanes.
+- A drum hit in Aces High and one in the loud half of Let It Die stay visible above
+  the body, but closer together than in a sparse passage.
+- Song and Cycle zoom, seeks, and a second start without progress work.
+
+Aces High from 1:00, the left 100 columns:
+
+```text
+ Aces High (1998 Remastered Version).mp3  from 1:00.0  2 quiet lanes hidden, h shows
+ ▅▅▅▅▅▅▆▅▅▅▅▅▄▅▅▅▅▅▆▅▅▆▅▅▅▅▅▅▅▅▅▅▅▅▅▅▄▅▆▄▆▅▆▅▅▅▅▆▅▄▅▅▅▅▄▅▇▆▆▆▅▆▅▅▅▅▆▅▆▅▅▅▅▅▅▅▅▆▅▅▆▅▅▅▅▆▆▆▅▆▆▆▆▄▆▅▅▅▅
+                   │0:00.0      │0:00.5      │0:01.0      │0:01.5       │0:02.0      │0:02.5      │0
+▌▸Vocals
+▌
+▌
+▌                  ⣄⣠⣄⣤ ⣠⡆ ⣶⣧⡀⢠⡀ ⢀⣀⣀⣶⣀⣤   ⣄⢠⣴⣄⣤⣄⢀⡀ ⣤⣤⣀    ⢀⡀⢠⣴⣄⡀   ⣤⣼⣀⣤⣦⣴⣦  ⢀⢀⢀   ⢠⣿      ⢀
+▌                  ⣿⣿⣿⣿⣾⣿⣧⣠⣿⣿⣧⣼⣷⡀⣸⣿⣿⣿⣿⣿⣿⣤⣠⣿⣾⣿⣿⣿⣿⣾⣧⢀⣿⣿⣿⣷⣿⡄⢀⣼⣿⣿⣿⣿⣇ ⣴⣶⣿⣿⣿⣿⣿⣿⣿⣦⡀⣼⣿⣾⣧⡀⣸⣿⣿⣿⣶⣦⡀ ⢠⣿⣶⡀
+▌                  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⢶⣿⣿⣿⣿⠶⠶⠶⠶⠶⠶⠶
+▌                  ⣿⣿⣿⣿⣿⣿⡿⠙⣿⣿⡿⢿⡟⠁⢹⣿⣿⣿⢿⣿⣿⠏⠹⣿⢿⣿⣿⣿⣿⣿⡿⠈⣿⣿⣿⡿⣿⠃⠈⢹⣿⣿⣿⠿⠏ ⠻⡟⣿⣿⣿⣿⣿⣿⣿⡿⠃⢿⢿⢿⠿⠁⠹⣿⣿⢿⠿⠿⠁ ⠘⣿⡿⠁
+▌                  ⠋⠙⠛⠿ ⠈⠃ ⠛⠉⠃⠈   ⠉⠁  ⠛   ⠋⠈⠻⠋⠻⡏⠈⠁ ⠉⠉⠉⠁    ⠁⠈      ⠋⠙⠋⠉⠁⠈⠁    ⠈   ⠉⠉⠈
+▌
+▌
+▌ Guitar
+▌
+▌
+▌                  ⡀       ⣀ ⣀⣤⣤⣄⣇⡀       ⢀⣤⣤   ⣀⣶⢀   ⢀⢀⣴⢠⣤   ⢀⣀⣀   ⡀  ⡀   ⢀⡀   ⢰   ⢀⣤⣀⣄⣄⢀⣀  ⣀⣀⣀⢀⢠⣄⢠
+▌                  ⣿⣷⣾⣿⣴⣿⣼⣶⣿⣷⣿⣿⣿⣿⣿⣿⣷⣿⣿⣷⣷⣷⣶⣾⣿⣿⣷⣾⣾⣿⣿⣿⣿⣾⣿⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣿⣷⣾⣿⣶⣶⣾⣿⣿⣤⣦⣿⣿⣿⣿⣶⣿⣿⣿⣿⣿⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                  ⣿⣿⣿⣿⣿⣿⢿⣿⣿⢿⣿⣿⣿⣿⣿⣿⣿⢿⣿⣿⣿⡿⢿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⣿⣿⣿⡿⣿⢿⣿⣿⡿⡟⠿⣿⣿⣿⡿⠿⣿⡿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                  ⠏ ⠁⠈ ⠉⠈  ⠈⠈⠁  ⡇ ⠙ ⠉     ⡟⠉⠛⠉⠘⠛⠙⣿⠉ ⠁⠙⠃⠙⠁⠛ ⠘⠋⠈⠟⠉⠉⠉ ⠃⠙⠁   ⠙⠉⠁   ⠉⠈  ⠉⠁⠈⠋⠁⠙⠋⠉⠛⠉⠿⠋⠁⠉⠹⠉
+▌                                          ⠁
+▌
+▌ Bass
+▌
+▌
+▌
+▌                  ⣴⣶⣤⡀ ⢸⣶⣤⣤⣴⣶⣴⣶⣆⢀⣦⣤⣶⣤⣴⣶⣤⣤⣤⣰⣶⣦⣤⡀ ⣶⣦⣤⣤⣶⣶⣦⣤ ⢰⣶⣤⣴⣤⣤⣄⣤⣤⣤⣶⣶⣶⡀ ⢰⣶⣦⣤⣶⣤   ⢸⣶⣦⣴⣤⣴⡆⣠⣤⣼⣿⣶⣶⣶⣦⣴⣦⣄
+▌                  ⣿⣿⣿⣿⣿⢾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⢾⣿⣿⣿⣿⣿⣿⣿⡷⢾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                  ⠿⡿⠟⠁ ⢸⠿⠿⠿⣿⠿⠿⠿⠏⠈⠿⣿⡿⢿⣿⡿⣿⠿⠿⠹⠿⠿⠿  ⢿⠿⠿⠿⡿⠿⠿⠿⠁⠸⠿⠿⠿⠿⠛⠛⠿⠿⠟⢿⡿⠿⠃ ⢸⣿⠿⠿⣿⡿⠁  ⢸⣿⠿⠿⡿⠿⠃⠉⠛⠸⣿⣿⣿⣿⣿⣿⣿⠿
+▌                                                                                           ⠁
+▌
+▌
+▌ Drums
+▌                                                   ⣤                                   ⢀
+▌                          ⢰⡆           ⣰           ⣿     ⣤     ⢠⡀ ⢀        ⣠           ⢸⣷
+▌                  ⡄     ⡄ ⢸⣿    ⢠⣴     ⣿⡆ ⣶⡄    ⢀⣀ ⣿⡄    ⣿⣆⡀   ⢸⣇ ⢸⡆    ⢀⣤ ⣿⡆     ⣤    ⢸⣿     ⣀⣀ ⣤
+▌                  ⣿⣿⣤⣄⣀⡀⣿⣧⣼⣿⣷⣤⣄⡀⢸⣿⣷⣦⣀⡀ ⣿⣷⣦⣿⣿⣿⣤⣀ ⢸⣿⣴⣿⣿⣧⣀⢀ ⣿⣿⣷⣤⣀ ⢸⣿⣦⣾⣿⣤⣴⣆ ⢸⣿⣤⣿⣿⣄⣀⡀ ⢸⣿⣶⣴⣿⣶⣸⣿⣷⣦⣾⣶⣾⣿⣿⣿⣿⣶
+▌                  ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+▌                  ⡿⣿⠋⠋⠉ ⣿⠿⢿⣿⡿⠏⠉⠁⢸⣿⠿⠟⠉  ⣿⣿⠋⣿⡿⡟⠿⠉ ⢸⡿⠛⣿⣿⠟⠋  ⣿⣿⡟⠛⠉⠁⢸⣿⠛⣿⣿⠏⠙⠋⠁⢸⡿⠛⣿⡿⠟⠉  ⢸⣿⠿⠟⣿⠛⢹⣿⡿⠻⠿⣿⠿⣿⣿⡿⣿⠿
+▌                  ⠁     ⠁ ⢸⣿⠁   ⠸⠇     ⣿⠃ ⠿        ⣿⠟    ⣿⠃    ⢸⡇ ⢻⠁    ⠘⠁ ⣿⠇     ⠁  ⠁ ⢸⡿     ⠉  ⠉
+▌                          ⢸⡇           ⠻           ⣿     ⠈     ⢸⠁          ⠿           ⢸⠇
+▌                                                                                       ⠘
+ ▶ playing  0:01.3 / 0:30.0  Phrase 6 s
+```
+
+The drums of Let It Die from 1:00, twice, 0.6 s apart:
+
+```text
+                    │0:00.0      │0:00.5      │0:01.0      │0:01.5       │0:02.0      │0:02.5      │0:03.0      │0:03.
+▌ Drums
+▌
+▌                                                                                                               ⡀
+▌                                                                                     ⢸            ⢸            ⡇
+▌                                                                                     ⢸⡀           ⢸            ⣇
+▌                                                                        ⢰⣿⡄          ⢸⣧           ⣼⡆          ⢠⣿⡆
+▌                                                                        ⢸⣿⣧    ⣀     ⢸⣿⡄   ⢸⡇     ⣿⣧⡀   ⢸⣦    ⢸⣿⣧
+▌                   ⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⢾⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⣿⠶⠶⠶⢾⣿⡶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶
+▌                                                                        ⢸⣿⡟    ⠉     ⢸⣿⠃   ⠘⠋    ⠈⣿⡿⠁   ⠸⠏    ⢸⣿⡏
+▌                                                                        ⢸⣿⠃          ⢸⡟           ⢹⠃          ⠘⣿⠃
+▌                                                                        ⠈⠁           ⢸⡇           ⢸            ⡇
+▌                                                                                     ⢸⠇           ⠈            ⡇
+▌                                                                                     ⠈
+▌
+ ▶ playing  0:01.2 / 0:30.0  Phrase 6 s                                                                space play  ←/→
+
+       │0:00.0      │0:00.5      │0:01.0      │0:01.5       │0:02.0      │0:02.5      │0:03.0      │0:03.5       │0:04
+▌ Drums
+▌
+▌                                                                                                  ⡀
+▌                                                                        ⢸            ⢸            ⡇           ⢠⡄
+▌                                                                        ⢸⡀           ⢸            ⣇           ⢸⣇
+▌                                                           ⢰⣿⡄          ⢸⣧           ⣼⡆          ⢠⣿⡆          ⢸⣿
+▌                                                           ⢸⣿⣧    ⣀     ⢸⣿⡄   ⢸⡇     ⣿⣧⡀   ⢸⣦    ⢸⣿⣧    ⣾⡄    ⢸⣿⡄
+▌      ⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⠶⢾⣿⣿⡷⠶⠶⢾⣿⡷⠶⠶⠶⠶⣿⣿⣿⠶⠶⠶⢾⣿⠶⠶⠶⠶⢾⣿⣿⣿⠶⠶⠶⢾⣿⡶⠶⠶⠶⢾⣿⣿⡷⠶⠶⠶⣿⣿⠶⠶⠶⠶⢾⣿⣿⣿⠶⠶⠶
+▌                                                           ⢸⣿⡟    ⠉     ⢸⣿⠃   ⠘⠋    ⠈⣿⡿⠁   ⠸⠏    ⢸⣿⡏    ⣿⠃    ⢸⣿⠇
+▌                                                           ⢸⣿⠃          ⢸⡟           ⢹⠃          ⠘⣿⠃          ⢸⣿
+▌                                                           ⠈⠁           ⢸⡇           ⢸            ⡇           ⢸⡇
+▌                                                                        ⢸⠇           ⠈            ⡇           ⠈⠁
+▌                                                                        ⠈
+▌
+ ▶ playing  0:01.8 / 0:30.0  Phrase 6 s                                                                space play  ←/→
+```

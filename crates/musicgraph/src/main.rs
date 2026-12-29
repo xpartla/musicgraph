@@ -3,10 +3,12 @@
 
 mod app;
 mod cli;
+mod clock;
 mod config;
 mod help;
 mod lanes;
 mod resynth;
+mod separation;
 mod terminal;
 mod views;
 
@@ -19,10 +21,14 @@ use anyhow::{Context, Result, ensure};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use crossterm::event;
+use mg_core::AudioBuffer;
+use mg_project::{Cache, ProgressEvent, ProgressPrinter, ProjectData};
+use mg_project::{Request, StageId, StemSource};
 use mg_tui::ColorDepth;
 
-use app::{App, Transport};
+use app::{App, Audio, Transport};
 use cli::Cli;
+use separation::Model;
 
 /// Time between two frames, about 30 a second.
 const FRAME: Duration = Duration::from_millis(33);
@@ -64,18 +70,24 @@ fn describe(e: &anyhow::Error) -> String {
 /// Everything that can fail before the screen is taken over comes first, so
 /// that its message stays readable.
 fn run(cli: &Cli) -> Result<()> {
+    if cli.stems.is_none() {
+        separation::restart_to_free_memory();
+    }
     let audio = Arc::new(cli.load()?);
     ensure!(stdout().is_terminal(), "the output is not a terminal");
     cli.check_output()?;
 
-    let mut app = App::new(cli.song_name(), cli.from.unwrap_or(0.0), &audio, {
-        let now = Instant::now();
-        if cli.no_audio {
-            Transport::silent(audio.clone(), cli.record_output.is_some(), now)?
-        } else {
-            Transport::open(audio.clone(), now)?
-        }
-    });
+    let project = analyse(cli, &audio)?;
+
+    let sound = Audio::new(audio.clone(), &project);
+    let now = Instant::now();
+    let transport = if cli.no_audio {
+        Transport::silent(sound, cli.record_output.is_some(), now)?
+    } else {
+        Transport::open(sound, now)?
+    };
+    let from = cli.from.unwrap_or(0.0);
+    let mut app = App::new(cli.song_name(), from, &audio, project, transport);
     if let Some(problem) = app.notice() {
         eprintln!("musicgraph: {problem}");
     }
@@ -86,6 +98,46 @@ fn run(cli: &Cli) -> Result<()> {
             .context("the recording was not saved")?;
     }
     result
+}
+
+/// Separates and analyses the song, or finds the results in the cache. Shows how
+/// far it is while it works, and nothing if there is no work.
+fn analyse(cli: &Cli, mix: &Arc<AudioBuffer>) -> Result<ProjectData> {
+    let model = Model::new()?;
+    let request = Request {
+        source: &cli.file,
+        range: cli.range(),
+        stems: match &cli.stems {
+            Some(folder) => StemSource::Folder(folder),
+            None => StemSource::Model {
+                separator: &model,
+                id: model.id(),
+            },
+        },
+        mix: Some(Arc::clone(mix)),
+    };
+    let mut printer = ProgressPrinter::stderr();
+    let columns = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
+    let outcome = Cache::from_env()?.run(&request, &mut |mut event| {
+        if event.stage == StageId::Separate && event.message.is_empty() {
+            event.message = model.note();
+        }
+        fit(&mut event, columns);
+        printer.show(&event);
+    })?;
+    for (stage, problem) in &outcome.failed {
+        eprintln!("musicgraph: no {stage}: {problem}");
+    }
+    Ok(mg_project::load(&outcome.dir)?)
+}
+
+/// Cuts a message so that its line is shorter than the terminal. One that wraps
+/// could not be updated in place.
+fn fit(event: &mut ProgressEvent, columns: u16) {
+    /// The name of the stage, the percentage and the last column.
+    const REST: usize = 18;
+    let room = usize::from(columns).saturating_sub(REST);
+    event.message = event.message.chars().take(room).collect();
 }
 
 /// Draws and handles input until the user quits.
@@ -116,6 +168,30 @@ mod tests {
     use anyhow::anyhow;
 
     use super::*;
+
+    #[test]
+    fn progress_fits_a_narrow_terminal() {
+        let message = "é".repeat(100);
+        for (columns, length) in [(100, 82), (60, 42), (18, 0), (5, 0), (200, 100)] {
+            let mut event = ProgressEvent {
+                stage: StageId::Separate,
+                fraction: 0.5,
+                message: message.clone(),
+            };
+            fit(&mut event, columns);
+            assert_eq!(event.message.chars().count(), length);
+        }
+        let mut printed = Vec::new();
+        let mut event = ProgressEvent {
+            stage: StageId::Separate,
+            fraction: 0.99,
+            message,
+        };
+        fit(&mut event, 60);
+        ProgressPrinter::new(&mut printed, true).show(&event);
+        let line = String::from_utf8(printed).unwrap();
+        assert_eq!(line.trim_end().chars().count(), 59);
+    }
 
     #[test]
     fn errors_give_each_cause_once() {

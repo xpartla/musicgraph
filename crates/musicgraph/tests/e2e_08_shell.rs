@@ -1,6 +1,7 @@
 //! The real program in a real terminal: one song, one lane.
 #![allow(clippy::unwrap_used)]
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -10,30 +11,50 @@ use mg_e2e::{Color, Key, Screen, Session, SessionConfig, bin, read_wav, tone_lev
 use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const HINTS: &str = "space play/pause   ←/→ seek 5 s   q quit";
+const HINTS: &str = "space play  ←/→ seek  ↑/↓ m s lane  123 +/- zoom  q quit";
 
-/// A folder with a ten-second `song.wav`, and the path of that file.
+/// A folder with a `song.wav` and the path of that file. The folder `stems` next
+/// to it holds the same audio as the only stem, which gives one lane and needs no
+/// separation.
 fn song(samples: &[f32]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("song.wav");
     write_wav(&path, samples, 1).unwrap();
+    std::fs::create_dir(dir.path().join("stems")).unwrap();
+    write_wav(stems(&path).join("other.wav"), samples, 1).unwrap();
     (dir, path)
 }
 
-fn open(song: &Path, cols: u16, rows: u16) -> Session {
-    let config = SessionConfig {
+fn stems(song: &Path) -> PathBuf {
+    song.with_file_name("stems")
+}
+
+/// Starts the program silently on a song from [`song`].
+fn start(song: &Path, args: &[&OsStr], config: SessionConfig) -> Session {
+    let stems = stems(song);
+    let fixed = ["--no-audio".as_ref(), "--stems".as_ref(), stems.as_os_str()];
+    let args = [&fixed, args, &[song.as_os_str()]].concat();
+    Session::spawn(bin!("musicgraph"), args, config).unwrap()
+}
+
+fn size(cols: u16, rows: u16) -> SessionConfig {
+    SessionConfig {
         cols,
         rows,
         ..SessionConfig::default()
-    };
-    let args = ["--no-audio".as_ref(), song.as_os_str()];
-    Session::spawn(bin!("musicgraph"), args, config).unwrap()
+    }
+}
+
+/// Changes to the still picture of the whole song.
+fn show_whole_song(session: &mut Session) {
+    session.send_text("1").unwrap();
+    session.wait_for_text("  Song  ", TIMEOUT).unwrap();
 }
 
 /// Opens ten seconds of clicks and waits for the first screen.
 fn open_clicks(cols: u16, rows: u16) -> (TempDir, Session) {
     let (dir, path) = song(&click_track(60.0, 10.0));
-    let session = open(&path, cols, rows);
+    let session = start(&path, &[], size(cols, rows));
     session.wait_for_text(HINTS, TIMEOUT).unwrap();
     (dir, session)
 }
@@ -59,23 +80,24 @@ fn quit(mut session: Session) {
 #[test]
 fn shows_the_lane_the_ruler_and_the_keys() {
     for (cols, rows) in [(100, 30), (200, 60)] {
-        let (_dir, session) = open_clicks(cols, rows);
+        let (_dir, mut session) = open_clicks(cols, rows);
+        show_whole_song(&mut session);
         let screen = session.screen();
         assert!(screen.row_text(0).contains("song.wav"));
-        let ruler = screen.row_text(1);
+        let ruler = screen.row_text(2);
         for label in ["0:00", "0:01", "0:09"] {
             assert!(ruler.contains(label), "{ruler}");
         }
-        assert!(screen.row_text(2).contains("▸Mix"));
+        assert!(screen.row_text(3).contains("▸Other"));
         assert!(
             screen
                 .row_text(rows - 1)
                 .contains("paused  0:00.0 / 0:10.0")
         );
         // The first click reaches almost to the top, silence stays in the middle.
-        assert_ne!(screen.cell(4, 1).symbol, " ");
-        assert_eq!(screen.cell(4, 5).symbol, " ");
-        assert_ne!(screen.cell(rows / 2, 5).symbol, " ");
+        assert_ne!(screen.cell(5, 1).symbol, " ");
+        assert_eq!(screen.cell(5, 5).symbol, " ");
+        assert_ne!(screen.cell(rows / 2 + 1, 5).symbol, " ");
         quit(session);
     }
 }
@@ -108,6 +130,7 @@ fn space_plays_and_pauses() {
 #[test]
 fn arrows_seek_and_move_the_cursor() {
     let (_dir, mut session) = open_clicks(160, 45);
+    show_whole_song(&mut session);
     let cursor_at = |col: u16| move |s: &Screen| s.cell(20, col).bg != Color::Default;
     assert!(cursor_at(1)(&session.screen()));
 
@@ -137,8 +160,7 @@ fn colours_fit_the_terminal() {
             env: vec![("COLORTERM".into(), colorterm.into())],
             ..SessionConfig::default()
         };
-        let args = ["--no-audio".as_ref(), path.as_os_str()];
-        let session = Session::spawn(bin!("musicgraph"), args, config).unwrap();
+        let session = start(&path, &[], config);
         session.wait_for_text(HINTS, TIMEOUT).unwrap();
         let color = session.cell(20, 0).fg;
         assert_eq!(matches!(color, Color::Rgb(..)), is_rgb, "{color:?}");
@@ -159,7 +181,8 @@ fn files_that_cannot_be_opened_give_a_message() {
         (text, "unsupported audio format"),
         (folder, "cannot read"),
     ] {
-        let mut session = open(&file, 160, 45);
+        let args = ["--no-audio".as_ref(), file.as_os_str()];
+        let mut session = Session::spawn(bin!("musicgraph"), args, size(160, 45)).unwrap();
         assert!(!session.wait_for_exit(TIMEOUT).unwrap().success());
         let screen = session.screen();
         assert!(!screen.is_alternate());
@@ -208,15 +231,15 @@ fn without_arguments_it_explains_itself() {
 #[test]
 fn a_small_terminal_can_be_made_larger() {
     let (_dir, path) = song(&click_track(60.0, 10.0));
-    let mut session = open(&path, 80, 20);
+    let mut session = start(&path, &[], size(80, 20));
     session
         .wait_for_text("terminal too small", TIMEOUT)
         .unwrap();
-    assert!(session.find_text("Mix").is_none());
+    assert!(session.find_text("Other").is_none());
 
     session.resize(160, 45).unwrap();
     session.wait_for_text(HINTS, TIMEOUT).unwrap();
-    assert!(session.find_text("▸Mix").is_some());
+    assert!(session.find_text("▸Other").is_some());
     assert!(session.find_text("terminal too small").is_none());
     quit(session);
 }
@@ -225,13 +248,8 @@ fn a_small_terminal_can_be_made_larger() {
 fn records_what_was_played() {
     let (dir, path) = song(&sine(440.0, 0.5, 10.0));
     let bounce = dir.path().join("bounce.wav");
-    let args = [
-        "--no-audio".as_ref(),
-        "--record-output".as_ref(),
-        bounce.as_os_str(),
-        path.as_os_str(),
-    ];
-    let mut session = Session::spawn(bin!("musicgraph"), args, SessionConfig::default()).unwrap();
+    let args = ["--record-output".as_ref(), bounce.as_os_str()];
+    let mut session = start(&path, &args, SessionConfig::default());
     session.wait_for_text(HINTS, TIMEOUT).unwrap();
     session.send_key(Key::Space).unwrap();
     session
@@ -253,14 +271,19 @@ fn records_what_was_played() {
 #[test]
 fn a_recording_that_cannot_be_saved_is_reported() {
     let (_dir, path) = song(&sine(440.0, 0.5, 1.0));
+    // Opened once before, so that no progress is printed.
+    let home = tempfile::tempdir().unwrap();
+    let config = || SessionConfig {
+        home: Some(home.path().into()),
+        ..SessionConfig::default()
+    };
+    let first = start(&path, &[], config());
+    first.wait_for_text(HINTS, TIMEOUT).unwrap();
+    quit(first);
+
     // Can be opened, but every write fails.
-    let args = [
-        "--no-audio".as_ref(),
-        "--record-output".as_ref(),
-        "/dev/full".as_ref(),
-        path.as_os_str(),
-    ];
-    let mut session = Session::spawn(bin!("musicgraph"), args, SessionConfig::default()).unwrap();
+    let args = ["--record-output".as_ref(), "/dev/full".as_ref()];
+    let mut session = start(&path, &args, config());
     session.wait_for_text(HINTS, TIMEOUT).unwrap();
     session.send_text("q").unwrap();
     assert!(!session.wait_for_exit(TIMEOUT).unwrap().success());
@@ -316,7 +339,7 @@ fn survives_random_keys(cols: u16, rows: u16, seed: u32) {
     }
     let text = session.screen_text();
     assert!(
-        text.contains("▸Mix") && !text.contains("panicked"),
+        text.contains("▸Other") && !text.contains("panicked"),
         "{text}"
     );
     quit(session);
