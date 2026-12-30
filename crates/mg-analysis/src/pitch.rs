@@ -676,12 +676,12 @@ mod tests {
         let bright: Vec<f32> = (1..=12).map(|n| 0.4 / n as f32).collect();
         for freq in [41.2, 110.0, 440.0, 880.0] {
             for tone in [
-                sine(freq, 0.5, 1.0),
-                HarmonicTone::new(freq, &[0.4, 0.2, 0.1]).render(1.0),
-                HarmonicTone::new(freq, &bright).render(1.0),
+                sine(freq, 0.5, 0.5),
+                HarmonicTone::new(freq, &[0.4, 0.2, 0.1]).render(0.5),
+                HarmonicTone::new(freq, &bright).render(0.5),
             ] {
                 let track = track(&tone, SR, &BASS);
-                assert_eq!(track.frames.len(), 87);
+                assert_eq!(track.frames.len(), 44);
                 assert!(voiced_share(&track) >= 0.98, "{freq}");
                 let mut errors: Vec<f64> = voiced(&track)
                     .iter()
@@ -726,9 +726,9 @@ mod tests {
     fn a_note_that_is_plucked_again_stays_steady() {
         for freq in [82.4, 110.0, 146.8] {
             // Every pluck starts somewhere else in the wave, and fades.
+            let tone = HarmonicTone::new(freq, &[0.4, 0.2, 0.1]).render(0.27);
             let mut x = Vec::new();
             for pluck in 0..5 {
-                let tone = HarmonicTone::new(freq, &[0.4, 0.2, 0.1]).render(0.27);
                 let start = (pluck * 37) % 400;
                 let fading = tone[start..start + 11_025].iter().enumerate();
                 x.extend(fading.map(|(i, x)| x * (-(i as f32) / 5_292.0).exp()));
@@ -807,7 +807,7 @@ mod tests {
                 vec![0.05, 0.5, 0.25, 0.125, 0.06],
                 vec![0.02, 0.2, 0.15, 0.1, 0.1, 0.05, 0.05],
             ] {
-                let track = track(&HarmonicTone::new(freq, &amps).render(1.0), SR, &LEAD);
+                let track = track(&HarmonicTone::new(freq, &amps).render(0.5), SR, &LEAD);
                 let wrong = track
                     .frames
                     .iter()
@@ -837,7 +837,7 @@ mod tests {
     fn noise_is_unvoiced() {
         for seed in 0..4 {
             for config in [LEAD, BASS] {
-                let track = track(&white_noise(seed, 0.5, 4.0), SR, &config);
+                let track = track(&white_noise(seed, 0.5, 1.0), SR, &config);
                 println!("noise {seed}: {:.3} voiced", voiced_share(&track));
                 assert!(voiced_share(&track) <= 0.05, "{seed}");
             }

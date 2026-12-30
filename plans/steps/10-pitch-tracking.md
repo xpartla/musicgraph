@@ -140,14 +140,14 @@ Using `mg-core::testsignal`:
 
 **Measured** (release build, 16 threads)
 
-- Ten minutes of mono audio, voiced throughout: 1.0 s with a window of 2048, 1.3 s
-  with 4096.
+- Ten minutes of mono audio, voiced throughout: 1.2 to 1.6 s with a window of 2048,
+  1.5 to 1.9 s with 4096, while other programs were using the machine.
 - Real stems, 1:00 to 1:10 of each recording. All values are in range, 1, 3 and 16
   threads agree exactly, and halves tracked separately agree with the whole:
 
   | Song | Stem | Voiced | Same in halves |
   |---|---|---|---|
-  | Let It Die | bass / vocals / guitar | 7 / 15 / 64 % | 98.8 / 100 / 100 % |
+  | Let It Die | bass / vocals / guitar | 7 / 15 / 64 % | 98.8 / 100 / 99.8 % |
   | Aces High | bass / vocals / guitar | 82 / 51 / 0 % | 99.7 / 99.8 / 100 % |
 - Ran the program in tmux on the first 30 s of "Aces High" with separated stems
   (`--stems`, `--no-audio`, a temporary cache): it starts and quits with status 0,
