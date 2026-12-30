@@ -213,7 +213,7 @@ fn without_a_beat_there_are_no_bars() {
     let (mut session, _dirs) = open(&[("bass", &tone), ("drums", &tone)], 160, 45);
     for key in ["1", "2", "3", "2"] {
         session.send_text(key).unwrap();
-        let zoom = ["  Song  ", "  Phrase 6 s  ", "  Cycle 20 ms  "];
+        let zoom = ["  Song  ", "  Phrase 6 s  ", "  Cycle 36 ms  "];
         let index = key.parse::<usize>().unwrap() - 1;
         session.wait_for_text(zoom[index], TIMEOUT).unwrap();
         let screen = session.screen();
