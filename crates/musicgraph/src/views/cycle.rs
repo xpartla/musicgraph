@@ -166,14 +166,9 @@ fn rising(audio: &AudioBuffer, around: usize, period: f64, len: usize) -> f64 {
     let first = around - before + find_trigger(&part, before, period as f32);
 
     let samples = mono(audio, first..first + len);
-    let step = TAU / period;
-    let (mut re, mut im) = (0.0, 0.0);
-    for (i, (x, w)) in samples.iter().zip(hann(samples.len())).enumerate() {
-        let (sin, cos) = (step * i as f64).sin_cos();
-        let x = f64::from(x * w);
-        re += x * cos;
-        im -= x * sin;
-    }
+    let weighted = samples.iter().zip(hann(samples.len()));
+    let weighted: Vec<f64> = weighted.map(|(x, w)| f64::from(x * w)).collect();
+    let (re, im, _) = turned_back(&weighted, TAU / period, 0.0, 0.0);
     if re == 0.0 && im == 0.0 {
         return first as f64;
     }
@@ -407,12 +402,20 @@ fn sum(partials: &[Partial], rate: u32, offset: f64, len: usize) -> Vec<f64> {
     for p in partials {
         let step = TAU * f64::from(p.freq_hz) / f64::from(rate);
         let amp = f64::from(p.amp);
-        let mut wave = Turning::new(step, step * offset + f64::from(p.phase));
-        for block in sum.as_chunks_mut::<BLOCK>().0 {
-            for (sum, re) in block.iter_mut().zip(&wave.re) {
-                *sum += amp * re;
+        // Each block follows from the two before it:
+        // cos(x + d) = 2·cos(d)·cos(x) − cos(x − d).
+        let block = |first: f64| -> [f64; BLOCK] {
+            let angle = |i: usize| step * (offset + first + i as f64) + f64::from(p.phase);
+            std::array::from_fn(|i| amp * angle(i).cos())
+        };
+        let (mut before, mut now) = (block(-(BLOCK as f64)), block(0.0));
+        let twice = 2.0 * (step * BLOCK as f64).cos();
+        for sum in sum.as_chunks_mut::<BLOCK>().0 {
+            for i in 0..BLOCK {
+                sum[i] += now[i];
+                let next = twice * now[i] - before[i];
+                (before[i], now[i]) = (now[i], next);
             }
-            wave.advance();
         }
     }
     sum.truncate(len);
@@ -1147,11 +1150,11 @@ mod tests {
         }
     }
 
-    /// The longest windows and the most terms.
+    /// The longest windows and the most terms. 30 Hz is the lowest pitch that is found.
     #[test]
     #[ignore = "performance; run in release"]
     fn a_frame_at_cycle_zoom_takes_under_8_ms() {
-        for f0 in [0.0, 41.2, 110.0] {
+        for f0 in [0.0, 30.0, 41.2, 110.0] {
             let tone = HarmonicTone::new(f64::from(if f0 > 0.0 { f0 } else { 200.0 }), &PARTIALS)
                 .render(10.0);
             let noise = white_noise(1, 0.1, 10.0);

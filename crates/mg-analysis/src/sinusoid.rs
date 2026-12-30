@@ -33,6 +33,14 @@ const SIDE_LOBE_MARGIN: f64 = 1.4;
 const LOW: f64 = 1.5;
 const LOW_MARGIN: f64 = 4.5;
 
+/// How much weaker than another peak one must be so that it is not the stronger one
+/// after all. Between two bins of a spectrum with zero-padding, a peak is up to 4 %
+/// higher than at the nearest bin.
+const SURELY_WEAKER: f64 = 0.9;
+
+/// Samples that [`turned_sum`] turns at once.
+const BLOCK: usize = 8;
+
 /// Samples are limited to this level, far beyond any sound, because a sum of
 /// larger ones could be infinite.
 const LOUDEST: f32 = 1e30;
@@ -60,12 +68,13 @@ const CONTINUATION_FIT_DB: f32 = -20.0;
 /// the wrong frequency, and an offset is left out. Both hide weak sinusoids that
 /// are a few times `sr / window.len()` away.
 pub fn analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial> {
+    if k == 0 {
+        return Vec::new();
+    }
     let len = window.len();
     let n_fft = len.saturating_mul(2).next_power_of_two();
-    let mut peaks = Vec::new();
     let mut plan = Stft::zero_padded(len, n_fft);
     let spectrum = plan.forward(window);
-    spectral_peaks_into(spectrum, sr, n_fft, len, usize::MAX, &mut peaks);
 
     let bin_hz = f64::from(sr) / len as f64;
     // Height of the spectrum from 0 Hz to one bin of the window.
@@ -75,13 +84,30 @@ pub fn analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial> {
         .take_while(|(i, _)| i * len <= n_fft)
         .map(|(_, bin)| 4.0 * f64::from(bin.norm()) / len as f64)
         .fold(0.0, f64::max);
+
+    // Noise has thousands of peaks, and measuring them all takes longer than the
+    // rest. So look at the strongest ones first, and at more only if one of those
+    // could belong to the result.
+    let mut peaks = Vec::new();
+    let mut max = k.saturating_mul(4);
+    loop {
+        spectral_peaks_into(spectrum, sr, n_fft, len, max, &mut peaks);
+        let (found, limit) = select(&peaks, bin_hz, low, k);
+        let weakest = peaks.last().map_or(0.0, |peak| f64::from(peak.amp));
+        if peaks.len() < max || weakest.total_cmp(&(SURELY_WEAKER * limit)).is_lt() {
+            return found;
+        }
+        max = max.saturating_mul(4);
+    }
+}
+
+/// The first `k` of `peaks` that are not side lobes, and the level below which no
+/// further peak would change that. `low` is the height of the spectrum near 0 Hz.
+fn select(peaks: &[Partial], bin_hz: f64, low: f64, k: usize) -> (Vec<Partial>, f64) {
     let strongest = peaks.first().map_or(0.0, |peak| f64::from(peak.amp));
     let floor = FLOOR * strongest.max(low);
     let mut found: Vec<Partial> = Vec::new();
     for peak in peaks {
-        if found.len() == k {
-            break;
-        }
         let side_lobes: f64 = found
             .iter()
             .map(|p| {
@@ -96,10 +122,13 @@ pub fn analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial> {
             .max(SIDE_LOBE_MARGIN * side_lobes)
             .max(LOW_MARGIN * low * side_lobe_height(from_low));
         if limit.total_cmp(&f64::from(peak.amp)).is_lt() {
-            found.push(peak);
+            found.push(*peak);
+            if found.len() == k {
+                return (found, f64::from(peak.amp));
+            }
         }
     }
-    found
+    (found, floor)
 }
 
 /// Upper limit of a Hann window's spectrum `bins` from the centre of its main
@@ -360,14 +389,28 @@ pub fn harmonic_amplitudes(window: &[f32], sr: u32, f0: f32, n: usize) -> Vec<f3
                 return 0.0;
             }
             // Only the magnitude counts, so the direction of rotation does not.
-            let bin: Complex<f64> = weighted
-                .iter()
-                .enumerate()
-                .map(|(i, x)| Complex::from_polar(*x, TAU * cycles * i as f64))
-                .sum();
+            let bin = turned_sum(&weighted, TAU * cycles);
             (2.0 * bin.norm() / sum) as f32
         })
         .collect()
+}
+
+/// The sum of `samples`, each turned by `step` more than the one before.
+///
+/// All samples of a block are turned like its first one, and the rest of the turn is
+/// made up for at the end. That is many times faster than a sine for every sample.
+fn turned_sum(samples: &[f64], step: f64) -> Complex<f64> {
+    let mut turn = Complex::new(1.0, 0.0);
+    let block_step = Complex::from_polar(1.0, step * BLOCK as f64);
+    let mut sums = [Complex::<f64>::default(); BLOCK];
+    for block in samples.chunks(BLOCK) {
+        for (sum, x) in sums.iter_mut().zip(block) {
+            *sum += turn * *x;
+        }
+        turn *= block_step;
+    }
+    let rest = |i: usize| Complex::from_polar(1.0, step * i as f64);
+    sums.iter().enumerate().map(|(i, sum)| sum * rest(i)).sum()
 }
 
 #[cfg(test)]
@@ -706,6 +749,44 @@ mod tests {
     }
 
     #[test]
+    fn turned_sums_match_the_definition() {
+        let x: Vec<f64> = white_noise(5, 1.0, 0.1)
+            .iter()
+            .map(|x| f64::from(*x))
+            .collect();
+        for len in [0, 1, 7, 8, 9, 23, 4_096] {
+            for step in [0.004, 0.3, 3.1] {
+                let turned = |(i, x): (usize, &f64)| Complex::from_polar(*x, step * i as f64);
+                let direct: Complex<f64> = x[..len].iter().enumerate().map(turned).sum();
+                let sum = turned_sum(&x[..len], step);
+                assert!((sum - direct).norm() < 1e-9, "{len} {step}: {sum} {direct}");
+            }
+        }
+    }
+
+    /// Four sines are higher at their nearest bins than a fifth, which is halfway
+    /// between two bins, but the fifth is the strongest.
+    #[test]
+    fn the_strongest_is_found_between_two_bins() {
+        let bin_hz = f64::from(SR) / 4_096.0;
+        let sines = [
+            (200.5, 0.1),
+            (300.0, 0.099),
+            (400.0, 0.099),
+            (500.0, 0.099),
+            (600.0, 0.099),
+        ]
+        .map(|(bin, amp)| sine(bin * bin_hz, amp, 0.1));
+        let x: Vec<f32> = (0..2_048)
+            .map(|i| sines.iter().map(|x| x[i]).sum())
+            .collect();
+        let found = analyze_frame(&x, SR, 1);
+        assert_eq!(found.len(), 1);
+        let bin = f64::from(found[0].freq_hz) / bin_hz;
+        assert!((bin - 200.5).abs() < 0.1, "{bin}");
+    }
+
+    #[test]
     fn harmonics_have_their_levels() {
         for (f0, len) in [(110.0, 1_604), (110.0, 4_096), (83.0, 2_125)] {
             let x = HarmonicTone::new(f64::from(f0), &TEN_HARMONICS).render(0.1);
@@ -819,6 +900,16 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// With enough terms every peak is measured at once.
+        #[test]
+        fn fewer_terms_are_the_first_of_many(x in any_signal()) {
+            let x = &x[..x.len().min(3_000)];
+            let all = analyze_frame(x, SR, 10_000);
+            for k in [1, 2, 7, 64] {
+                prop_assert_eq!(&analyze_frame(x, SR, k)[..], &all[..k.min(all.len())]);
+            }
+        }
 
         #[test]
         fn frame_residual_never_grows_with_k(x in any_signal()) {

@@ -8,6 +8,16 @@ use ratatui::widgets::Widget;
 use crate::marker::{Canvas, Marker};
 use crate::theme::blend;
 
+/// The values in one column of dots.
+struct Column {
+    x: usize,
+    /// Index of the first value in a later column.
+    end: usize,
+    low: f64,
+    high: f64,
+    last: f64,
+}
+
 /// A curve through evenly spaced values.
 ///
 /// Value `i` of `n` sits in the middle of the `i`-th of `n` equal parts of the
@@ -67,32 +77,49 @@ impl<'a> LineWidget<'a> {
                 y.floor().clamp(-1e9, 1e9) as i64 // differences must not overflow
             }
         };
-        let mut previous: Option<(usize, f64)> = None;
+        // There can be many values in a column of dots. One line from the lowest to the
+        // highest of them has the same dots as lines from each to the next.
+        let mut column: Option<Column> = None;
         for (i, &value) in values.iter().enumerate() {
             if !value.is_finite() {
-                previous = None;
+                if let Some(done) = column.take() {
+                    canvas.vertical(done.x, row(done.high), row(done.low));
+                }
                 continue;
             }
-            let (x, value) = ((2 * i + 1) * width / (2 * values.len()), f64::from(value));
-            let y = row(value);
-            match previous {
-                Some((from, start)) if from < x => {
-                    // Each column reaches up to, but not into, the row where
-                    // the next one starts, which keeps the line one dot thick.
-                    let at = |column: usize| {
-                        let part = (column - from) as f64 / (x - from) as f64;
-                        row(start + (value - start) * part)
-                    };
-                    for column in from..x {
-                        let (here, next) = (at(column), at(column + 1));
-                        canvas.vertical(column, here, next - (next - here).signum());
-                    }
-                    canvas.vertical(x, y, y);
-                }
-                Some((_, start)) => canvas.vertical(x, row(start), y),
-                None => canvas.vertical(x, y, y),
+            let value = f64::from(value);
+            if let Some(column) = column.as_mut().filter(|column| i < column.end) {
+                column.low = column.low.min(value);
+                column.high = column.high.max(value);
+                column.last = value;
+                continue;
             }
-            previous = Some((x, value));
+            let x = (2 * i + 1) * width / (2 * values.len());
+            if let Some(done) = column {
+                canvas.vertical(done.x, row(done.high), row(done.low));
+                // Each column reaches up to, but not into, the row where the next one
+                // starts, which keeps the line one dot thick.
+                let (from, start) = (done.x, done.last);
+                let at = |column: usize| {
+                    let part = (column - from) as f64 / (x - from) as f64;
+                    row(start + (value - start) * part)
+                };
+                for column in from..x {
+                    let (here, next) = (at(column), at(column + 1));
+                    canvas.vertical(column, here, next - (next - here).signum());
+                }
+            }
+            column = Some(Column {
+                x,
+                // The first value with (2 * i + 1) * width >= (x + 1) * 2 * n.
+                end: (2 * (x + 1) * values.len()).div_ceil(width.max(1)) / 2,
+                low: value,
+                high: value,
+                last: value,
+            });
+        }
+        if let Some(done) = column {
+            canvas.vertical(done.x, row(done.high), row(done.low));
         }
         canvas.draw(color, buf);
     }
@@ -172,6 +199,52 @@ mod tests {
     fn unusable_ranges_draw_nothing() {
         for range in [(1.0, 1.0), (1.0, 0.0), (f32::NAN, 1.0)] {
             assert_eq!(rows(&[0.5, 1.0], range, 1, 1), [" "]);
+        }
+    }
+
+    /// A line from each value to the next, dot by dot.
+    #[test]
+    fn many_values_in_a_column_give_the_same_dots() {
+        for (n, columns) in [
+            (1, 3),
+            (5, 3),
+            (12, 3),
+            (13, 3),
+            (100, 7),
+            (999, 7),
+            (50, 40),
+        ] {
+            let wave = |i: usize| (i as f32 * 0.7).sin() + 0.4 * (i as f32 * 2.9).cos();
+            let values: Vec<f32> = (0..n)
+                .map(|i| if i % 37 == 20 { f32::NAN } else { wave(i) })
+                .collect();
+            let area = Rect::new(0, 0, columns, 5);
+            let mut expected = Canvas::new(Marker::default(), area);
+            let (width, height) = expected.size();
+            let row = |y: f32| ((1.0 - f64::from(y)) / 2.0 * height as f64).floor() as i64;
+            let x = |i: usize| (2 * i + 1) * width / (2 * n);
+            for i in (0..n).filter(|&i| values[i].is_finite()) {
+                expected.vertical(x(i), row(values[i]), row(values[i]));
+                let Some(&next) = values.get(i + 1).filter(|y| y.is_finite()) else {
+                    continue;
+                };
+                let (from, to) = (x(i), x(i + 1));
+                if from == to {
+                    expected.vertical(from, row(values[i]), row(next));
+                }
+                for column in from..to {
+                    let [a, b] = [column, column + 1].map(|column| {
+                        let part = (column - from) as f64 / (to - from) as f64;
+                        let y = f64::from(values[i]) + f64::from(next - values[i]) * part;
+                        row(y as f32)
+                    });
+                    expected.vertical(column, a, b - (b - a).signum());
+                }
+            }
+            let mut buffer = Buffer::empty(area);
+            expected.draw(RED, &mut buffer);
+            let widget = LineWidget::new(&values, (-1.0, 1.0), RED);
+            assert_eq!(draw(widget, columns, 5).1, buffer, "{n} values");
         }
     }
 
