@@ -134,6 +134,13 @@ Added by step 10:
 PitchConfig::for_range(fmin: f32, fmax: f32) -> PitchConfig   // const
 ```
 
+Added by step 12:
+
+```rust
+// mg-analysis: `detect` with other thresholds than `DrumConfig::default()`
+drums::detect_with(mono: &[f32], sr: u32, cfg: &DrumConfig) -> Vec<DrumEvent>
+```
+
 Analysis entry points in `mg-analysis`. Step 01 creates them as stubs that
 return empty results, so the pipeline runs end to end from the first day and
 each analysis step only fills in a body:

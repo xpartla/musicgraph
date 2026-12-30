@@ -88,7 +88,8 @@ fn shows_the_lane_the_ruler_and_the_keys() {
         for label in ["0:00", "0:01", "0:09"] {
             assert!(ruler.contains(label), "{ruler}");
         }
-        assert!(screen.row_text(3).contains("▸Other"));
+        // Below the ruler, which has a second row for the beats.
+        assert!(screen.row_text(4).contains("▸Other"));
         assert!(
             screen
                 .row_text(rows - 1)
