@@ -298,24 +298,15 @@ impl Stage for Separate<'_> {
 
 /// The stems with one melody at a time, and where to look for it.
 const PITCHED: [(StemId, PitchConfig); 3] = [
-    (StemId::Vocals, pitch_config(70.0, 1_100.0, 2_048)),
-    // Long enough for two periods of the lowest notes.
-    (StemId::Bass, pitch_config(30.0, 400.0, 4_096)),
-    (StemId::Guitar, pitch_config(70.0, 1_400.0, 2_048)),
+    (StemId::Vocals, PitchConfig::for_range(70.0, 1_100.0)),
+    (StemId::Bass, PitchConfig::for_range(30.0, 400.0)),
+    (StemId::Guitar, PitchConfig::for_range(70.0, 1_400.0)),
 ];
-
-const fn pitch_config(fmin: f32, fmax: f32, frame: usize) -> PitchConfig {
-    PitchConfig {
-        fmin,
-        fmax,
-        frame,
-        hop: 512,
-    }
-}
 
 const PITCH_STAGE: About = About {
     id: StageId::Pitch,
-    version: 1,
+    // 2: the first version found no pitch at all.
+    version: 2,
     inputs: &[StageId::Separate],
     files: &[
         "analysis/pitch.vocals.json",

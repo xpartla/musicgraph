@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 mg-core.workspace = true
 mg-dsp.workspace = true
+realfft = "3.5.1"
 
 [dev-dependencies]
 mg-io.workspace = true
