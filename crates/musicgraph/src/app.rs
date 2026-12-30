@@ -204,7 +204,6 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(area);
-        self.render_header(frame, header);
 
         // The columns that every plot, the ruler and the overview use.
         let overview = views::plot_columns(overview);
@@ -231,7 +230,9 @@ impl App {
             })
             .collect();
         views::render(frame, lanes, &ctx, &shown);
-        self.render_status(frame, status);
+        let tempo = views::tempo(self.beats.as_ref(), self.transport.shown());
+        let tempo = self.render_status(frame, status, tempo.unwrap_or_default());
+        self.render_header(frame, header, &tempo);
     }
 
     fn render_too_small(&self, frame: &mut Frame<'_>) {
@@ -251,13 +252,25 @@ impl App {
         frame.render_widget(text, middle);
     }
 
-    fn render_header(&self, frame: &mut Frame<'_>, area: Rect) {
+    /// `tempo` goes to the right, if the song and a notice leave room for it.
+    fn render_header(&self, frame: &mut Frame<'_>, area: Rect, tempo: &str) {
         let notice = self.notice().map(|text| format!(" {text} "));
         let notice = Line::from(notice.unwrap_or_default()).fg(self.theme.muted);
         // The song keeps at least half of the row.
         let room = (notice.width() as u16).min(area.width / 2);
-        let [left, right] =
-            Layout::horizontal([Constraint::Fill(1), Constraint::Length(room)]).areas(area);
+        let tempo = if tempo.is_empty() {
+            Line::default()
+        } else {
+            Line::from(format!("  {tempo} ")).fg(self.theme.text)
+        };
+        let free = area.width / 2 - room;
+        let tempo_room = (tempo.width() as u16) * u16::from(tempo.width() <= usize::from(free));
+        let [left, middle, right] = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(tempo_room),
+            Constraint::Length(room),
+        ])
+        .areas(area);
         let mut song = vec![" ".into(), self.song.as_str().fg(self.theme.text).bold()];
         if self.from > 0.0 {
             let from = format!("  from {}", format_time(self.from));
@@ -270,10 +283,13 @@ impl App {
             song.push(hidden.fg(self.theme.dim));
         }
         frame.render_widget(Line::from(song), left);
+        frame.render_widget(tempo, middle);
         frame.render_widget(notice, right);
     }
 
-    fn render_status(&self, frame: &mut Frame<'_>, area: Rect) {
+    /// `tempo` comes after the zoom level, with the formula if there is room. It is
+    /// returned if it does not fit at all.
+    fn render_status(&self, frame: &mut Frame<'_>, area: Rect, tempo: String) -> String {
         let state: Span<'_> = if self.transport.is_playing() {
             " ▶ playing ".fg(self.theme.guitar).bold()
         } else {
@@ -290,9 +306,26 @@ impl App {
             Constraint::Length(Line::from(HINTS).width() as u16),
         ])
         .areas(area);
-        let line = vec![state, time.fg(self.theme.text), zoom.fg(self.theme.bar)];
-        frame.render_widget(Line::from(line), left);
+        let mut line = Line::from(vec![
+            state,
+            time.fg(self.theme.text),
+            zoom.fg(self.theme.bar),
+        ]);
+        let mut rest = tempo;
+        for text in [
+            format!("  {rest} · {}", views::FORMULA),
+            format!("  {rest}"),
+        ] {
+            // Two blanks stay free before the keys.
+            let width = line.width() + Line::from(text.as_str()).width() + 2;
+            if !rest.is_empty() && width <= usize::from(left.width) {
+                line.push_span(text.fg(self.theme.text));
+                rest.clear();
+            }
+        }
+        frame.render_widget(line, left);
         frame.render_widget(HINTS.fg(self.theme.dim), right);
+        rest
     }
 }
 
@@ -1127,7 +1160,11 @@ mod tests {
             let start = 34.0 - (position / 6.0 * 99.0 + 1e-6_f64).floor();
             let song = start..start + (seconds / 6.0 * 99.0 - 1e-6_f64).ceil();
             for y in 2..29 {
-                if y == 2 || !row(&screen, y).contains("not implemented") {
+                let is_title = row(&screen, y)
+                    .chars()
+                    .nth(2)
+                    .is_some_and(char::is_alphabetic);
+                if y == 2 || !is_title {
                     assert_eq!(cursor_columns(&screen, y), [34], "{name} {y}");
                     for (x, c) in row(&screen, y).chars().enumerate().skip(1) {
                         if !song.contains(&(x as f64)) {
@@ -1137,6 +1174,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_tempo_is_in_the_status_row_or_else_at_the_top() {
+        let (mut app, _) = trio(20.0);
+        let rows = |app: &App, width: u16| {
+            let screen = draw(app, width, 30);
+            [row(&screen, 0), row(&screen, 29)].map(|row| row.trim_end().to_owned())
+        };
+        assert!(!rows(&app, 160).concat().contains("BPM"));
+        app.beats = Some(BeatGrid {
+            bpm: 120.0,
+            beats: (0..40).map(|i| f64::from(i) * 0.5).collect(),
+            downbeats: (0..40).step_by(4).collect(),
+            beats_per_bar: 4,
+        });
+        app.transport.seek(3.2);
+        let short = "120.0 BPM · bar 2 beat 3";
+        let full = format!("  Phrase 6 s  {short} · tₙ = t₀ + 60n/BPM  ");
+        // The keys, the state with the times, and the rest.
+        let needed = (HINTS.chars().count() + 27 + full.chars().count()) as u16;
+        for (width, status, top) in [
+            (needed, full.as_str(), ""),
+            (needed - 1, &format!("  Phrase 6 s  {short}  "), ""),
+            (needed - 20, &format!("  Phrase 6 s  {short}  "), ""),
+            (needed - 21, "  Phrase 6 s  ", short),
+            (100, "  Phrase 6 s  ", short),
+        ] {
+            let [header, bottom] = rows(&app, width);
+            assert!(bottom.contains(status), "{width}: {bottom}");
+            assert!(bottom.ends_with(HINTS.trim_end()), "{width}: {bottom}");
+            assert_eq!(bottom.contains("BPM"), top.is_empty(), "{width}");
+            assert_eq!(
+                header.trim_start_matches(" song.wav").trim(),
+                top,
+                "{width}"
+            );
+        }
+        // A notice is more important, and the song keeps half of the row.
+        app.transport.problem = Some("no sound".into());
+        assert!(rows(&app, 100)[0].ends_with(&format!("  {short}  no sound")));
+        app.transport.problem = Some("no sound: it is broken".into());
+        assert!(!rows(&app, 100)[0].contains("BPM"));
+        assert!(rows(&app, 100)[0].ends_with("no sound: it is broken"));
     }
 
     #[test]

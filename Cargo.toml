@@ -36,6 +36,16 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The tests of the analysis spend most of their time in these two crates, making
+# signals and transforming them, which takes many times as long without optimisation.
+# Every mutant runs all tests of its crate, so this decides whether mutation testing
+# ends in time. Debug assertions and overflow checks stay on.
+[profile.dev.package.mg-core]
+opt-level = 2
+
+[profile.dev.package.mg-dsp]
+opt-level = 2
+
 [profile.test]
 debug = "line-tables-only"
 
