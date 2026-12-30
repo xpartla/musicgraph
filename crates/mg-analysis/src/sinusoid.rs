@@ -488,6 +488,28 @@ mod tests {
         assert!((found[0].freq_hz - 880.0).abs() < 0.5, "{found:?}");
     }
 
+    /// An offset hides only what its side lobes could be, and those fall quickly.
+    #[test]
+    fn weak_partials_far_above_an_offset_are_kept() {
+        let bin = SR as f32 / 4096.0;
+        let both = [partial(0.0, 0.5, 0.0), partial(20.0 * bin, 4e-4, 0.0)];
+        let found = analyze_frame(&evaluate(&both, SR, 0.0, 4096), SR, 8);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            (found[0].freq_hz - 20.0 * bin).abs() < 0.5 * bin,
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn quiet_sound_has_the_same_partials() {
+        for amp in [1.0, 1e-3, 1e-6] {
+            let found = analyze_frame(&sine(440.0, amp, 0.05), SR, 8);
+            assert_eq!(found.len(), 1, "{amp}: {found:?}");
+            assert!((found[0].amp / amp - 1.0).abs() < 0.01, "{amp}: {found:?}");
+        }
+    }
+
     #[test]
     fn side_lobe_heights_match_the_window() {
         let window = hann(1024);
