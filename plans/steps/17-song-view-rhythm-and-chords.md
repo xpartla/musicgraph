@@ -114,8 +114,8 @@ value of the plan, 0.3, and with it every label of both recordings is dimmed:
 
 | Recording | chords | lowest | median | highest |
 |---|---|---|---|---|
-| Let It Die, 2:00 to 2:30 | 10 | 0.00 | 0.034 | 0.077 |
-| Aces High, 0:20 to 0:50 | 16 | 0.00 | 0.004 | 0.049 |
+| Let It Die, 2:00 to 2:30 | 10 | 0.00 | 0.040 | 0.077 |
+| Aces High, 0:20 to 0:50 | 16 | 0.00 | 0.007 | 0.049 |
 
 Suggested: 0.02. It leaves 7 of 10 and 4 of 16 labels bright.
 
@@ -163,3 +163,14 @@ Aces High, paused at 6 s of the range, left 104 columns:
 ▌ │   │  │  │   │  │  │   │  │  │   │  │   │  │   │   │  │   │  │  │   │  │  │  │   │  │  │   │  │  │
 ▌Hi-hat  │  │   │  │  │   │  │  │   │  │   │  │   ●   │  ●   │  │  │   ●  │  │  │   ●  │  │   │  ●  ●
 ```
+
+**Fixed later**
+
+- The scrolling property test left out the chord strip and the bar lines through the
+  pitched lanes. `one_column_further_on_the_picture_is_the_same_but_moved` now compares
+  the labels, the mark of the current chord and the finished plots of all its lanes, and
+  checks that the lines go through every row of the pitched plots. The code was right.
+- `real_recordings_have_bars_hits_and_chords_everywhere` said nothing about chords. It now
+  compares the chord in the title and the labels in the strip with the analysis.
+- Two medians in the table of chord confidences were wrong: 0.034 is 0.040, and 0.004 is
+  0.007. For an even number of chords the lower of the two middle values had been taken.

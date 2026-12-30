@@ -589,7 +589,7 @@ mod tests {
     use proptest::prelude::*;
     use ratatui::backend::TestBackend;
 
-    use super::super::overlays::tests::{Picture, THEME, row};
+    use super::super::overlays::tests::{Picture, THEME, finished, row};
     use super::super::{Lane, Scale, Zoom};
     use super::*;
     use crate::lanes;
@@ -631,22 +631,14 @@ mod tests {
 
     /// A3 for two seconds and then C4 for two seconds.
     fn two_notes() -> Picture {
-        let tone = |f0| HarmonicTone::new(f0, &[0.4, 0.2, 0.1]).render(2.0);
-        let samples = [tone(220.0), tone(261.63)].concat();
-        tracked(song(StemId::Vocals, samples, 1))
+        a3_and_then(261.63)
     }
 
-    /// The picture once all tiles are finished.
-    fn finished(picture: &Picture, columns: u16, height: u16) -> Buffer {
-        let start = Instant::now();
-        loop {
-            let buffer = picture.draw(columns, height);
-            if picture.lanes.iter().all(Lane::is_idle) {
-                return buffer;
-            }
-            assert!(start.elapsed().as_secs() < 60, "still computing");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    /// A3 for two seconds and then this pitch for two seconds.
+    fn a3_and_then(f0: f64) -> Picture {
+        let tone = |f0| HarmonicTone::new(f0, &[0.4, 0.2, 0.1]).render(2.0);
+        let samples = [tone(220.0), tone(f0)].concat();
+        tracked(song(StemId::Vocals, samples, 1))
     }
 
     fn is_dots(symbol: &str) -> bool {
@@ -661,6 +653,13 @@ mod tests {
                 is_dots(cell.symbol()) && cell.fg == THEME.contour
             })
             .collect()
+    }
+
+    fn brightness(color: Color) -> u32 {
+        match color {
+            Color::Rgb(r, g, b) => [r, g, b].into_iter().map(u32::from).sum(),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The readout in the title row.
@@ -687,11 +686,7 @@ mod tests {
         for (column, note) in [(30, 57), (50, 57), (70, 60), (90, 60)] {
             assert_eq!(contour_rows(&buffer, column), [row_of(note)], "{column}");
             // It lies on the brightest row.
-            let brightness = |y: u16| match buffer[(column + 1, y)].bg {
-                Color::Rgb(r, g, b) => u32::from(r) + u32::from(g) + u32::from(b),
-                other => panic!("{other:?}"),
-            };
-            let brightest = (2..height).max_by_key(|&y| brightness(y));
+            let brightest = (2..height).max_by_key(|&y| brightness(buffer[(column + 1, y)].bg));
             assert_eq!(brightest, Some(row_of(note)), "{column}");
         }
         assert!(
@@ -714,6 +709,45 @@ mod tests {
 
         picture.cursor = 3.0;
         assert!(title(&finished(&picture, columns, height)).contains("  C4 +0¢ · 261.6 Hz"));
+    }
+
+    #[test]
+    fn the_brighter_pixel_is_behind_the_contour() {
+        let mut picture = a3_and_then(329.63);
+        picture.cursor = 1.0;
+        let notes = Notes::of(&picture.lanes[0].data);
+        // Two semitones in each cell. A3 and E4 are seven apart, so one of them is an
+        // upper pixel and the other a lower one.
+        assert_eq!(notes.count() % 2, 0);
+        let height = 2 + notes.count() as u16 / 2;
+        let with_contour = finished(&picture, 120, height);
+        // The same without the contour around the two columns, to see both pixels.
+        // 0.05 s a column, and the song starts in column 20.
+        let columns = [(50, 1.5), (90, 3.5)];
+        let mut picture = a3_and_then(329.63);
+        picture.cursor = 1.0;
+        let track = picture.lanes[0].data.pitch.as_mut().unwrap();
+        for (i, frame) in track.frames.iter_mut().enumerate() {
+            let t = i as f64 * track.hop_s;
+            if columns.iter().any(|(_, middle)| (t - middle).abs() < 0.2) {
+                frame.f0_hz = 0.0;
+            }
+        }
+        assert_eq!(Notes::of(&picture.lanes[0].data), notes);
+        let without = finished(&picture, 120, height);
+
+        let upper_is_brighter = columns.map(|(column, _)| {
+            let rows = contour_rows(&with_contour, column);
+            assert_eq!(rows.len(), 1, "{column}");
+            let pixels = &without[(column + 1, rows[0])];
+            assert_eq!(pixels.symbol(), "▀", "{column}");
+            let (upper, lower) = (brightness(pixels.fg), brightness(pixels.bg));
+            assert_ne!(upper, lower, "{column}");
+            let brighter = if upper > lower { pixels.fg } else { pixels.bg };
+            assert_eq!(with_contour[(column + 1, rows[0])].bg, brighter, "{column}");
+            upper > lower
+        });
+        assert_ne!(upper_is_brighter[0], upper_is_brighter[1]);
     }
 
     #[test]

@@ -459,6 +459,19 @@ pub(super) mod tests {
         }
     }
 
+    /// The picture once everything is computed in the background.
+    pub(in crate::views) fn finished(picture: &Picture, columns: u16, height: u16) -> Buffer {
+        let start = Instant::now();
+        loop {
+            let buffer = picture.draw(columns, height);
+            if picture.lanes.iter().all(Lane::is_idle) {
+                return buffer;
+            }
+            assert!(start.elapsed().as_secs() < 60, "still computing");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// The plot columns of a row as text.
     pub(in crate::views) fn row(buffer: &Buffer, y: u16) -> String {
         (1..buffer.area.width)
@@ -775,6 +788,23 @@ pub(super) mod tests {
         assert!(row(&picture.draw(60, 10), 3).ends_with("Am"));
     }
 
+    /// The labels in a chord strip: their first plot column, text and colour.
+    fn labels(buffer: &Buffer, y: u16) -> Vec<(u16, String, Color)> {
+        let mut labels: Vec<(u16, String, Color)> = Vec::new();
+        let mut before = " ";
+        for x in 1..buffer.area.width {
+            let cell = &buffer[(x, y)];
+            if cell.symbol() != " " {
+                if before == " " {
+                    labels.push((x - 1, String::new(), cell.fg));
+                }
+                labels.last_mut().unwrap().1 += cell.symbol();
+            }
+            before = cell.symbol();
+        }
+        labels
+    }
+
     /// Hits, chords and beats that do not fit any grid of columns.
     fn busy(zoom: Zoom, duration: Seconds, seed: u64) -> Picture {
         let ids = [
@@ -870,20 +900,26 @@ pub(super) mod tests {
             seed in any::<u64>(),
         ) {
             let mut picture = busy(Zoom::Phrase, 5.0, seed);
-            // The view of the pitched lanes has tests of its own.
+            // Three lanes are enough: one with chords, one without, and the drums.
             picture.lanes.truncate(4);
             picture.lanes.remove(0);
             picture.scale.phrase = phrase;
             picture.cursor = position;
-            let now = picture.draw(columns, 26);
+            let now = finished(&picture, columns, 26);
+            let bars_of_song = std::mem::take(&mut picture.beats.as_mut().unwrap().downbeats);
+            let without_bars = finished(&picture, columns, 26);
+            picture.beats.as_mut().unwrap().downbeats = bars_of_song;
+            let chords = picture.lanes[0].data.chords.clone().unwrap();
+            let chord = chord_at(&chords, position);
             let width = picture.ctx(columns).window;
             picture.cursor += (width.1 - width.0) / f64::from(columns);
-            let next = picture.draw(columns, 26);
-            // Two rows of the ruler, then 8 for each lane. The names are fixed, and
-            // hits are highlighted at the cursor.
+            let next = finished(&picture, columns, 26);
+            // Two rows of the ruler, then 8 for each lane, with the chord strip in row
+            // 3. The names of notes and drums are fixed, and the cursor changes colours.
             let cursor = columns / 3;
-            for y in 19..26 {
-                for x in 8..columns - 1 {
+            let plots = [(4..10, 2), (11..18, 2), (19..26, 8)];
+            for (y, names) in plots.clone().into_iter().flat_map(|(rows, names)| rows.map(move |y| (y, names))) {
+                for x in names..columns - 1 {
                     if x != cursor && x + 1 != cursor {
                         let (old, new) = (&now[(x + 2, y)], &next[(x + 1, y)]);
                         prop_assert_eq!((old.symbol(), old.fg), (new.symbol(), new.fg), "{} {}", x, y);
@@ -899,6 +935,24 @@ pub(super) mod tests {
                 bars.into_iter().filter(|x| (2..columns - 1).contains(x)).collect()
             };
             prop_assert_eq!(common(old), common(new));
+
+            // The bar lines go through the whole height of the lanes, below the ticks.
+            for y in plots.into_iter().take(2).flat_map(|(rows, _)| rows) {
+                let lines = (0..columns).filter(|x| now[(x + 1, y)] != without_bars[(x + 1, y)]);
+                prop_assert_eq!(lines.collect::<Vec<_>>(), columns_of(&now, 1, "│"), "{}", y);
+            }
+
+            // A label is shown while the whole of it is in view.
+            let old = labels(&now, 3).into_iter().filter(|(x, ..)| *x > 0);
+            let new = labels(&next, 3).into_iter().map(|(x, text, color)| (x + 1, text, color));
+            let new = new.filter(|(x, text, _)| usize::from(*x) + text.len() <= usize::from(columns));
+            prop_assert_eq!(old.collect::<Vec<_>>(), new.collect::<Vec<_>>());
+            // The mark moves with its chord until the next one begins.
+            if chord == chord_at(&chords, picture.cursor) {
+                for x in (0..columns - 1).filter(|&x| x != cursor && x + 1 != cursor) {
+                    prop_assert_eq!(now[(x + 2, 3)].bg, next[(x + 1, 3)].bg, "{}", x);
+                }
+            }
         }
 
         #[test]
@@ -951,6 +1005,48 @@ pub(super) mod tests {
         }
     }
 
+    /// The title row of a lane has the chord at the cursor, and the strip below it has
+    /// the chords that start in view, each in its place.
+    fn check_chords(picture: &Picture, buffer: &Buffer, title: u16) {
+        let lane = picture
+            .lanes
+            .iter()
+            .find(|lane| lane.data.id == StemId::Guitar);
+        let chords = lane.unwrap().data.chords.as_ref().unwrap();
+        let cursor = picture.cursor;
+        let current = chords.iter().rfind(|chord| chord.start <= cursor).unwrap();
+        let readout = match current.label.as_str() {
+            "N" => " no chord".to_owned(),
+            label => format!(" {label} · confidence {:.2}", current.confidence),
+        };
+        assert!(row(buffer, title).contains(&readout), "{cursor}: {readout}");
+
+        let columns = buffer.area.width - 1;
+        let (t0, t1) = picture.ctx(columns).window;
+        let column = (t1 - t0) / f64::from(columns);
+        let place = |chord: &ChordSegment| (chord.start - t0) / column;
+        let shown = labels(buffer, title + 1);
+        for (x, text, _) in &shown {
+            let is_here = |chord: &&ChordSegment| {
+                let after = place(chord) - f64::from(*x);
+                chord.label == *text && (-1e-3..1.0 + 1e-3).contains(&after)
+            };
+            assert!(
+                chords.iter().any(|chord| is_here(&chord)),
+                "{cursor}: {text} at {x}"
+            );
+        }
+        // The longest labels have three letters. A chord with room for them has its label.
+        let has_label = |chord: &&ChordSegment| {
+            let in_view = (0.0..f64::from(columns) - 3.0).contains(&place(chord));
+            chord.label != "N" && in_view && chord.end - chord.start > 4.1 * column
+        };
+        let expected = chords.iter().filter(has_label).count();
+        assert!(shown.len() >= expected, "{cursor}: {shown:?}");
+        // All of the song is in view at Song zoom.
+        assert!(expected > 0 || picture.scale.zoom == Zoom::Phrase);
+    }
+
     /// The first minute of each recording, with the band filters in place of the
     /// model.
     #[test]
@@ -995,6 +1091,9 @@ pub(super) mod tests {
                         .map(|y| columns_of(&buffer, y, "●").len())
                         .sum();
                     assert!(hits > 0, "{}: {}", path.display(), picture.cursor);
+
+                    let guitar = (2..43).find(|&y| row(&buffer, y).starts_with(" Guitar"));
+                    check_chords(&picture, &buffer, guitar.unwrap());
                 }
             }
         }
