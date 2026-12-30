@@ -149,6 +149,12 @@ jumping around.
 1.7 to 2.0 ms per frame without a pitch, 3.0 to 3.3 ms at 110 Hz and 7.0 to 7.4 ms at 41.2 Hz, the
 lowest note of a bass, where the window is 194 ms long (limit 8).
 
+**Tests checked by breaking the code on purpose**: 16 changes to the trigger, the fit, the text
+while playing, the cursor and the swap of the sound. Eleven made a test fail at once. Four
+did only after tests were added for them: a start before the song, a fit that makes it worse,
+the text while playing, and the cursor on the plot. One stays unnoticed: without a new
+request number in `stop`, the equation is computed in vain, but still not heard.
+
 **Seen in tmux** (`--no-audio`, stems from the real model, 160×45 and 100×30, bass)
 
 - "Let It Die" from 2:00, the D#2 at 0:21: four whole periods of 78.5 Hz, 51 ms. Three captures
@@ -159,7 +165,9 @@ lowest note of a bass, where the window is 194 ms long (limit 8).
 - Between the notes: a flat line, "no pitch", and amplitudes of 0.00002.
 - "Aces High" from 0:20: four periods at 111.2 Hz, residual −31.6 dB. The second harmonic is
   the strongest. The equation fits the width at both sizes.
-- `e` gives the badge within a second. Quitting gives status 0.
+  While it plays, 14 captures from 6.4 to 6.8 s show the same two humps in the same place during
+  each held note. Each new pick of the string, about every 0.1 s, changes the wave for a moment.
+- `e` gives the badge within 1.5 s. Quitting gives status 0.
 
 Aces High, paused at 6.7 s of the range, left 100 columns (without empty rows):
 

@@ -78,7 +78,7 @@ impl Equation {
         });
     }
 
-    /// Goes back to the stem itself.
+    /// Goes back to the stem itself. What is still waiting is not computed.
     pub(crate) fn stop(&mut self) {
         self.newest.fetch_add(1, Ordering::Relaxed);
         self.current = None;

@@ -635,6 +635,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
 
     use super::super::overlays::tests::{Picture, row};
     use super::super::{Lane, Scale, Strip, Zoom, plot_columns, render};
@@ -775,6 +776,32 @@ mod tests {
         }
     }
 
+    /// With an offset the trigger finds no crossing and stays at the cursor.
+    #[test]
+    fn a_window_never_starts_before_the_song() {
+        let samples = (0..44_100).map(|i| 0.5 + 0.1 * (TAU * f64::from(i) / 400.0).cos() as f32);
+        let picture = song(StemId::Bass, samples.collect(), 110.25);
+        // The cosine rises through its middle after three quarters of a period.
+        let start = window(&picture).start;
+        assert!((start - 300.0).abs() < 1.0, "{start}");
+    }
+
+    #[test]
+    fn the_cursor_is_on_the_ruler_only() {
+        let mut picture = harmonic(110.0);
+        for cursor in [0.3, 0.303, 0.307] {
+            picture.cursor = cursor;
+            let buffer = paused(&picture);
+            let marked = |y: u16| -> Vec<u16> {
+                (1..101)
+                    .filter(|&x| buffer[(x, y)].bg != Color::Reset)
+                    .collect()
+            };
+            assert_eq!(marked(0), [1]);
+            assert!((2..32).all(|y| marked(y).is_empty()), "{cursor}");
+        }
+    }
+
     #[test]
     fn a_sine_is_one_term() {
         let mut picture = song(StemId::Vocals, sine(440.0, 0.5, 1.0), 440.0);
@@ -817,8 +844,20 @@ mod tests {
     /// Noise has many partials that overlap.
     #[test]
     fn refining_never_makes_the_partials_worse() {
-        for seed in 0..20 {
-            let samples = white_noise(seed, 0.5, 0.02);
+        // Two tones of the same level, at distances from 1.5 to 4 bins.
+        let close = (0..100u8).map(|i| {
+            let hz = 1_000.0 + 50.0 * (1.5 + 0.1 * f32::from(i % 25));
+            let phase = f32::from(i / 25) * 1.57;
+            let two = [(1_000.0, 0.0), (hz, phase)].map(|(freq_hz, phase)| Partial {
+                freq_hz,
+                amp: 0.5,
+                phase,
+            });
+            let two = sum(&two, SAMPLE_RATE, 0.0, 882).into_iter();
+            two.map(|x| x as f32).collect()
+        });
+        let noise = (0..100).map(|seed| white_noise(seed, 0.5, 0.005));
+        for (seed, samples) in noise.chain(close).enumerate() {
             let weights = hann(samples.len());
             let error = |partials: &[Partial]| -> f64 {
                 let model = sum(partials, SAMPLE_RATE, 0.0, samples.len());

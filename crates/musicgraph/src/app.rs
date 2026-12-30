@@ -2044,6 +2044,29 @@ mod tests {
     }
 
     #[test]
+    fn the_equation_changes_ten_times_a_second_while_playing() {
+        let (mut app, start) = cycle_app();
+        let texts = |app: &mut App, from: f64| {
+            let texts: HashSet<_> = (0..30)
+                .map(|frame| {
+                    app.tick(after(start, from + f64::from(frame) / 30.0))
+                        .unwrap();
+                    let screen = draw(app, 100, 30);
+                    (4..29)
+                        .map(|y| row(&screen, y))
+                        .find(|row| row.contains("x(t) ≈"))
+                        .unwrap()
+                })
+                .collect();
+            texts.len()
+        };
+        assert_eq!(texts(&mut app, 0.0), 1);
+        press(&mut app, SPACE);
+        let changes = texts(&mut app, 1.0);
+        assert!((7..=11).contains(&changes), "{changes}");
+    }
+
+    #[test]
     fn a_sound_with_a_pitch_has_a_window_of_whole_periods() {
         let (mut app, _) = cycle_app();
         app.transport.seek(0.5);
