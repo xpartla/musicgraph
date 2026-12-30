@@ -607,6 +607,19 @@ mod tests {
         terminal.backend().clone()
     }
 
+    /// [`draw`], once the views have computed everything they show.
+    fn draw_finished(app: &App, width: u16, height: u16) -> TestBackend {
+        let start = Instant::now();
+        loop {
+            let screen = draw(app, width, height);
+            if app.lanes.iter().all(Lane::is_idle) {
+                return screen;
+            }
+            assert!(start.elapsed().as_secs() < 60, "still computing");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn row(screen: &TestBackend, y: u16) -> String {
         let buffer = screen.buffer();
         (0..buffer.area.width)
@@ -1113,6 +1126,12 @@ mod tests {
         mono(samples)
     }
 
+    /// An app with this as its drums, the lane that is an envelope at Phrase zoom
+    /// as long as there is no analysis.
+    fn drums(audio: &Arc<AudioBuffer>) -> (App, Instant) {
+        app_with(audio, &[(StemId::Drums, audio)])
+    }
+
     /// Two seconds of samples that all have the same size.
     fn square(level: f32) -> Vec<f32> {
         (0..88_200)
@@ -1138,7 +1157,7 @@ mod tests {
             press(&mut app, KeyCode::Down);
             press(&mut app, SPACE);
             app.tick(after(start, 8.02)).unwrap();
-            let screen = draw(&app, 100, 30);
+            let screen = draw_finished(&app, 100, 30);
             insta::assert_snapshot!(format!("{name}_100x30"), screen);
         }
     }
@@ -1153,7 +1172,7 @@ mod tests {
         ] {
             let (mut app, _) = trio(seconds);
             app.transport.seek(position);
-            let screen = draw(&app, 100, 30);
+            let screen = draw_finished(&app, 100, 30);
             insta::assert_snapshot!(format!("phrase_{name}_100x30"), screen);
 
             // 6 s in 99 columns, of which 33 are before the position.
@@ -1164,12 +1183,23 @@ mod tests {
                     .chars()
                     .nth(2)
                     .is_some_and(char::is_alphabetic);
-                if y == 2 || !is_title {
-                    assert_eq!(cursor_columns(&screen, y), [34], "{name} {y}");
-                    for (x, c) in row(&screen, y).chars().enumerate().skip(1) {
-                        if !song.contains(&(x as f64)) {
-                            assert_eq!(c, ' ', "{name} {x} {y}");
-                        }
+                if y != 2 && is_title {
+                    continue;
+                }
+                // The ruler and the drums, which are the last lane, have only the
+                // cursor. The spectrogram of the others fills the song.
+                let is_pitched = (4..20).contains(&y);
+                let colored: Vec<u16> = (1..100)
+                    .filter(|&x| x == 34 || is_pitched && song.contains(&f64::from(x)))
+                    .collect();
+                assert_eq!(cursor_columns(&screen, y), colored, "{name} {y}");
+                let shown = row(&screen, y);
+                // The name of a note stands at the left edge, whatever the time is.
+                let names = ["C2", "C3", "C4", "C5", "C6"];
+                let has_name = is_pitched && names.iter().any(|name| shown[3..].starts_with(name));
+                for (x, c) in shown.chars().enumerate().skip(if has_name { 3 } else { 1 }) {
+                    if !song.contains(&(x as f64)) {
+                        assert_eq!(c, ' ', "{name} {x} {y}");
                     }
                 }
             }
@@ -1333,7 +1363,7 @@ mod tests {
         for key in ['+', '=', '+', '-', '-', '-', '-'] {
             press(&mut app, KeyCode::Char(key));
             let screen = draw(&app, 100, 30);
-            assert_eq!(cursor_columns(&screen, PLOT), [34]);
+            assert_eq!(cursor_columns(&screen, 28), [34]);
             let status = row(&screen, 29);
             assert!(status.contains("0:12.3 / 0:30.0  Phrase"), "{status}");
             let length = status.split("Phrase ").nth(1).unwrap();
@@ -1359,7 +1389,7 @@ mod tests {
     #[test]
     fn a_kick_track_scrolls_smoothly_past_the_cursor() {
         for (width, height) in [MINIMUM, USUAL] {
-            let (mut app, start) = app(&kicks(10));
+            let (mut app, start) = drums(&kicks(10));
             press(&mut app, SPACE);
             let mut pictures = HashSet::new();
             let cursor = (width - 1) / 3 + 1;
@@ -1375,7 +1405,7 @@ mod tests {
 
     #[test]
     fn neighbouring_kicks_are_apart() {
-        let (mut app, start) = app(&kicks(10));
+        let (mut app, start) = drums(&kicks(10));
         press(&mut app, SPACE);
         for frame in 0..=30 {
             app.tick(after(start, 3.0 + f64::from(frame) / 30.0))
@@ -1488,15 +1518,19 @@ mod tests {
     fn opposite_channels_look_like_equal_ones() {
         let tone = square(0.4);
         let opposite: Vec<f32> = tone.iter().map(|x| -x).collect();
-        let screens = [&tone, &opposite].map(|right| {
-            let (app, _) = app(&stereo(&tone, right));
-            assert!(!app.lanes[0].data.quiet);
-            draw(&app, 100, 30)
-        });
-        assert_eq!(titles(&screens[1]), ["Other"]);
-        assert_eq!(level(screens[1].buffer()[(50, OVERVIEW)].symbol()), 7);
-        // Symbols and colours of the body and of the strip.
-        assert_eq!(screens[0].buffer(), screens[1].buffer());
+        // The envelope and the spectrogram.
+        for key in ['1', '2'] {
+            let screens = [&tone, &opposite].map(|right| {
+                let (mut app, _) = app(&stereo(&tone, right));
+                assert!(!app.lanes[0].data.quiet);
+                press(&mut app, KeyCode::Char(key));
+                draw_finished(&app, 100, 30)
+            });
+            assert_eq!(titles(&screens[1]), ["Other"]);
+            assert_eq!(level(screens[1].buffer()[(50, OVERVIEW)].symbol()), 7);
+            // Symbols and colours of the plot and of the strip.
+            assert_eq!(screens[0].buffer(), screens[1].buffer());
+        }
     }
 
     /// The cells of the overview by their colours: `.` outside the window, `w`
@@ -1588,10 +1622,12 @@ mod tests {
             assert!(row(&after_seek, 29).contains("0:20.2 / 0:30.0"));
             assert!(plots(&after_seek) != plots(&before), "{key}");
             app.tick(after(start, 0.5)).unwrap();
-            let one = draw(&app, 100, 30);
+            let one = draw_finished(&app, 100, 30);
             app.tick(after(start, 5.0)).unwrap();
             assert_eq!(one.buffer(), draw(&app, 100, 30).buffer());
-            assert_eq!(one.buffer(), after_seek.buffer());
+            // The drums need nothing from the background.
+            let drums = |screen: &TestBackend| screen.buffer().content[2_100..].to_vec();
+            assert_eq!(drums(&one), drums(&after_seek), "{key}");
         }
     }
 

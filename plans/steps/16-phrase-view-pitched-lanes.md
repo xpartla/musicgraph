@@ -1,6 +1,6 @@
 # Step 16 — Phrase view, pitched lanes
 
-Status: todo
+Status: done
 Wave: 4 · Depends on: 14, 10, 05 · Parallel with: 17, 18
 Owns: `crates/musicgraph/src/views/phrase_pitched.rs`, `crates/musicgraph/tests/e2e_16_phrase.rs`
 
@@ -75,4 +75,82 @@ contour move together.
 
 ## Decisions
 
-(fill in)
+**What is on the screen**
+
+- The colours cover 60 dB, up to the largest sample of the lane in the whole song. The
+  scale is in decibels, so quiet notes show that hardly move the loudness bars. A lane
+  whose largest sample is below -60 dB stays dark.
+- The rows go from the 5th to the 95th percentile of the voiced pitch, 3 semitones more
+  on each side, and are at least an octave, so there is always a C with a label.
+  Without any voiced frame: the ranges of the plan, and C2 to C6 for other and piano.
+- A lane has two pixels per terminal row. With more semitones than pixels, the loudest one
+  wins. A semitone is in the pixel that holds its middle, which is where the contour is.
+- The names of the notes stand still at the left edge, also before the start of the
+  song, like the names of the drums.
+- A Braille cell has only one background. Under the contour it has the colour of the
+  brighter of the two pixels.
+- Everything is computed for columns counted from the start of the song. A column shorter
+  than a frame of the spectrogram (23 ms) shows the nearest frame.
+- The readout leaves out the formulas first, that of the pitch only if both do not fit. It
+  reckons with the chord in front of it and with both badges, so it does not change when
+  a lane is muted.
+- The cents and the number come from the same rounded value, so they always agree.
+
+**How it works**
+
+- A tile is 128 frames (2.97 s) and holds the levels and the vibrato of that stretch.
+  `pitch::vibrato` takes 0.4 s for ten minutes, which would hold up the first picture.
+  In tiles it gives exactly the same estimates.
+- A tile gets only the samples it needs, from a frame on, so its levels are bit by bit those
+  of the whole song. The power is the average of the channels: a stem with opposite
+  channels is seen, although the tracker, which uses a mono mix, finds no pitch there.
+- 64 tiles are kept for each lane, which is three minutes and at most 3 MB.
+- Until a tile is finished, its columns show the envelope, without the contour.
+
+**Known limits**
+
+- The rows follow the contour. A guitar that plays chords is voiced only in places, so
+  notes above those can be cut off at the top, as in Let It Die around 2:21.
+- Vibrato is not reported in the first and last 0.25 s of a note (step 10).
+- A leap of the tracker by an octave or more shows as a vertical line, as in the vocals of
+  Let It Die at 2:22.
+
+**Changed outside "Owns"**
+
+- `lanes.rs`: `Tiles::is_idle`, for tests only, and one `allow(dead_code)` less.
+- `views/mod.rs`: `Lane::is_idle`, for tests only. The scrolling test waits for the tiles.
+- `app.rs`, tests only: those about the envelope at Phrase zoom use the drums, which still
+  have one. Pictures are compared when all tiles are finished. The test for the empty space
+  outside the song allows the names of the notes at the left edge, and checks that the
+  spectrogram fills exactly the song. Five snapshots changed.
+
+**Measured** (release build, 200×48, five lanes with contours, ten minutes, a new position
+each time, while tiles are computed): 2.1 to 2.5 ms per frame on average, and 2.9 to 3.9 ms
+while other programs were using the machine (limit 8). Single frames took up to 14 ms then, and
+the first one, which finds the rows of every lane, 6 to 11 ms.
+
+**Seen in tmux** (`--no-audio`, stems from the real model, 160×45 and 100×30)
+
+- "Let It Die" from 2:00: the contour of the bass lies on the bright band all the time (D#2 at
+  2:21), that of the vocals on the band around A3 to C4. Both have gaps where the stem is
+  silent. While playing, spectrogram, contour, bars and dots move together.
+- The quiet guitar of that range, 2:07 to 2:12: the bars at Song zoom are an even strip, two
+  rows tall. The spectrogram shows a steady bright band at G2 and above it, around D#3, a
+  note that is struck again about four times a second, each one apart. The contour lies on
+  G2 in short pieces, at 97 to 98 Hz, with gaps where two notes sound together. From about
+  2:14 the notes are higher and the contour is mostly gone; the bands stay.
+- "Aces High" from 0:20, at 100×30 with all six lanes: three or four rows for each lane, with
+  readable names. The contour of the bass is nearly unbroken. The distorted guitar has no
+  contour, only the spectrogram. Here an overtone of the bass is brighter than the note
+  that the contour follows. Vocals: `B3 -29¢ · 242.8 Hz · … · vibrato 5.7 Hz ±35¢ · …`.
+
+The left 76 columns of the vocals in "Let It Die", paused at 2:00:
+
+```text
+▌▸Vocals
+▌                                                     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+▌C4                                                   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+▌                                                     ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+▌                                                     ▀▀⢀⣀⠤⠤⠤⠤⠤⠤⠤⡀▀▀▀⠐⠤⠤⡄▀▀▀
+▌                                                     ⠉⠉⠁▀▀▀▀▀▀▀▀⠈▀▀▀▀▀▀⠈▀▀▀
+```
