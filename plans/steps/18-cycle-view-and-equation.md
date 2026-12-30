@@ -1,6 +1,6 @@
 # Step 18 — Cycle view and equation (milestone C)
 
-Status: todo
+Status: done
 Wave: 4 · Depends on: 14, 15, 10 · Parallel with: 16, 17
 Owns: `crates/musicgraph/src/views/cycle.rs`, `crates/musicgraph/src/resynth.rs`, `crates/musicgraph/tests/e2e_18_cycle.rs`
 
@@ -84,4 +84,108 @@ jumping around.
 
 ## Decisions
 
-(fill in)
+**What is on the screen**
+
+- From top to bottom: the wave with the model behind it, the equation, the readout, and
+  the bars. The readout has a row of its own, because at 100 columns it does not fit in the
+  title row next to the badges. The title row names the keys `k/K` and `e` instead, for
+  which the status row has no room.
+- A lane with a pitch at the cursor has a window of 3, 4, 5, 6 or 8 periods, and any other
+  one of 10, 20, 30, 40 or 50 ms. `+/-` steps through both at once. Two periods are not
+  offered, because the harmonics are not told apart then. The status row shows the real
+  length, such as `Cycle 36 ms`, and the arrow keys move by it.
+- **The window starts at most about half a period away from the position**, so the ruler, the
+  strips of the other lanes and the overview show the real window. The cursor is always its
+  left edge, on the ruler only. Drawn at the exact position, it would jump about while the
+  song plays, and the bars and the text have no time axis.
+- The wave is as tall as the lane's loudest sample allows, not all lanes together. A
+  quiet passage of a lane is therefore a flat wave, as in the envelopes.
+- Bars and spectrum cover 60 dB, up to the lane's loudest sample. The spectrum goes from
+  40 Hz to 20 kHz.
+- The equation starts with the time of its window, as in `at 0:08.020  x(t) ≈ …`. In quiet
+  passages, where two decimals would all be 0.00, both sides are multiplied by a power of 100:
+  `100·x(t) ≈ 1.20·cos(…)`.
+- While playing, the readout changes together with the equation, every 0.1 s of the song.
+- `e`, `k` and `K` work at Cycle zoom only. The badge is `…` until the first sound is
+  ready, `♪ equation` while it is heard, and `♪ equation …` while the next one is computed and
+  the last one goes on.
+- The other lanes go on while the equation is heard. To hear it alone, solo the lane.
+
+**How it works**
+
+- **The trigger is refined to a part of a sample**, with the phase of the fundamental in the
+  window. With whole samples, steep parts of the wave changed dots from picture to picture,
+  because a period of 110 Hz has 400.9 samples. The samples in between are on a cubic curve.
+- **The eight strongest partials are fitted to the window** by least squares after
+  `analyze_frame`. In a window of four periods the mirror image of a partial below 0 Hz shifts
+  it: a sine of 440.0 Hz is found at 440.14 Hz, and the equation read 440.1. Now it reads
+  440.0. The fit is dropped if it does not reduce the error. The residual in the readout is
+  that of `frame_residual_db`, which the fit does not change.
+- The equation is computed from a mono mix, and played as one channel on both sides.
+- One thread renders. Requests that a newer one has replaced are skipped, and a result that
+  comes too late is dropped. One that is running is not interrupted; it takes 0.6 to 1.0 s for
+  ten minutes (step 15).
+- If the sound device fails, the silent clock that takes over plays the equation too.
+
+**Known limits**
+
+- Where a note changes, the pitch at the cursor may not be that of the window after it. In
+  Let It Die at 0:21.3 of the range the readout says 80.7 Hz, and the first term 87.4 Hz.
+- In the last few hundredths of a second of the song, the window reaches beyond the end. The
+  rest is empty, and the numbers describe what is there.
+- A stem whose channels are opposite is silent here, because of the mono mix.
+
+**Changed outside "Owns"**
+
+- `app.rs`: the keys, what starts and ends the equation, the swap in `Transport`, the real
+  window in the status row and for the arrow keys; tests for all of that. One snapshot changed.
+- `views/mod.rs`: window lengths, number of terms, `ViewCtx::cycle` and `show_cycle`, the cursor
+  at Cycle zoom.
+- `lanes.rs`: one `allow(dead_code)` less.
+- `e2e_14_lanes.rs` and `e2e_17_rhythm.rs`: their stems have a pitch, so the status row shows the
+  length of whole periods (9, 11 and 36 ms) where it said 20 and 30 ms.
+
+**Measured** (release build, 200×50, a new position each time, 64 terms, the longest window):
+1.7 to 2.0 ms per frame without a pitch, 3.0 to 3.3 ms at 110 Hz and 7.0 to 7.4 ms at 41.2 Hz, the
+lowest note of a bass, where the window is 194 ms long (limit 8).
+
+**Seen in tmux** (`--no-audio`, stems from the real model, 160×45 and 100×30, bass)
+
+- "Let It Die" from 2:00, the D#2 at 0:21: four whole periods of 78.5 Hz, 51 ms. Three captures
+  within 0.4 s while playing show the same shape in the same place, a little lower each time as
+  the note fades. The model covers the wave, residual −24 to −53 dB, and the bars fall from the
+  first to the sixth harmonic. With K = 1 the residual rises from −26.9 to −19.5 dB, and the
+  second curve becomes visible.
+- Between the notes: a flat line, "no pitch", and amplitudes of 0.00002.
+- "Aces High" from 0:20: four periods at 111.2 Hz, residual −31.6 dB. The second harmonic is
+  the strongest. The equation fits the width at both sizes.
+- `e` gives the badge within a second. Quitting gives status 0.
+
+Aces High, paused at 6.7 s of the range, left 100 columns (without empty rows):
+
+```text
+▌▸Bass
+▌      ⣀⣀⡀                                     ⣀⡀                                     ⢀⣀⣀
+▌    ⣠⠞⠁ ⠙⢷⣄                ⣀⣀⡀              ⡴⠋⠁⠈⠳⣄                ⣠⣲⣶⣄              ⡴⠋ ⠈⠻⣆
+▌   ⣰⠃     ⠹⣦             ⢀⣜⡥⠖⢿⣆            ⡼⠁    ⠈⢳⡀             ⣾⠋  ⠹⣆            ⡜     ⠈⢳⡄
+▌  ⢰⠃       ⠙⣷⡀          ⢀⣾⠋   ⠹⡆          ⡸⠁       ⢻⡄           ⣼⠃    ⠹⡄          ⡼⠁       ⠻⣆
+▌ ⢠⡏         ⠘⣷⡄        ⢀⡾⠁     ⢻⡄        ⢰⠃         ⠻⣆         ⣸⠃      ⢻⡀        ⢰⠃         ⠹⣦
+▌ ⡾           ⠈⢟⡄      ⢀⡾⠁       ⢷       ⢀⡏           ⠹⣆       ⢠⠏       ⠈⢧       ⢀⡏           ⠙⣧⡀
+▌⣸⠃            ⠈⢿⢆    ⢀⡾⠁        ⠘⣇      ⡼             ⠹⣧     ⢀⠏         ⠘⡆      ⡼             ⠘⢷⡀
+▌⡏               ⠻⣧⣄⢀⣠⠞           ⠸⡄    ⢠⠃              ⠘⢷⡄  ⢠⠎           ⠹⡄    ⢰⠃              ⠈⠻⣦⣀
+▌                 ⠈⠓⠛⠁             ⠹⡄  ⢀⠏                ⠈⠛⠷⠾⠋             ⠹⡄  ⢠⠏
+▌                                   ⠹⣄⣠⠎                                    ⠙⢦⡤⠏
+▌ at 0:06.722  x(t) ≈ 0.18·cos(2π·222.0t − 2.45) + 0.05·cos(2π·109.7t − 1.40) + 0.04·cos(2π·333.1t −
+▌ K = 8 · residual −31.6 dB · window 36.0 ms (4 periods) · Δf = 27.8 Hz · f₀ = 111.2 Hz (A2)
+▌        ▃▃▃▃▃▃▃
+▌        ███████
+▌▂▂▂▂▂▂▂ ███████
+▌███████ ███████ ▇▇▇▇▇▇▇
+▌███████ ███████ ███████
+▌███████ ███████ ███████
+▌███████ ███████ ███████ ▆▆▆▆▆▆▆
+▌███████ ███████ ███████ ███████         ▁▁▁▁▁▁▁
+▌███████ ███████ ███████ ███████ ▇▇▇▇▇▇▇ ███████
+▌███████ ███████ ███████ ███████ ███████ ███████ ▇▇▇▇▇▇▇
+▌  f₀      2f₀     3f₀     4f₀     5f₀     6f₀     7f₀     8f₀     9f₀    10f₀    11f₀    12f₀    13f₀
+```

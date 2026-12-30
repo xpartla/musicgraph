@@ -18,7 +18,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::clock::Clock;
 use crate::lanes;
-use crate::views::{self, Lane, Scale, Scene, Strip, ViewCtx, Zoom, overview};
+use crate::resynth::Equation;
+use crate::views::{self, Lane, Scale, Scene, Strip, ViewCtx, Window, Zoom, overview};
 
 /// The smallest terminal the program can use.
 const MIN_COLS: u16 = 100;
@@ -49,6 +50,8 @@ pub(crate) struct App {
     /// Lanes that are far quieter than the mix are shown too.
     show_quiet: bool,
     scale: Scale,
+    /// Heard in place of the focused lane, if the user asked for it.
+    equation: Equation,
     theme: Theme,
     quit: bool,
 }
@@ -75,6 +78,7 @@ impl App {
             focus: 0,
             show_quiet: false,
             scale: Scale::default(),
+            equation: Equation::default(),
             theme: Theme::default(),
             quit: false,
         };
@@ -104,7 +108,8 @@ impl App {
             self.quit |= code == KeyCode::Char('c');
             return;
         }
-        let step = self.scale.seek_step();
+        let window = self.cycle_window(self.transport.position());
+        let step = window.map_or(self.scale.seek_step(), |window| window.length());
         match code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char(' ') => self.transport.toggle(),
@@ -124,7 +129,57 @@ impl App {
             // The same key without Shift on many keyboards.
             KeyCode::Char('+' | '=') => self.scale.resize(true),
             KeyCode::Char('-') => self.scale.resize(false),
+            KeyCode::Char('e') => self.toggle_equation(),
+            KeyCode::Char('k') => self.change_terms(false),
+            KeyCode::Char('K') => self.change_terms(true),
             _ => {}
+        }
+        // Another focus or zoom level ends it.
+        if self.equation.stem() != self.equation_stem() {
+            self.stop_equation();
+        }
+    }
+
+    /// The part of the focused lane that Cycle zoom shows at `position`. `None` at
+    /// the other zoom levels.
+    fn cycle_window(&self, position: Seconds) -> Option<Window> {
+        self.equation_stem()?;
+        let lane = &self.lanes[self.focus].data;
+        Some(Window::new(lane, self.scale.size(), position))
+    }
+
+    /// The stem whose equation is on the screen.
+    fn equation_stem(&self) -> Option<StemId> {
+        self.focused().filter(|_| self.scale.zoom == Zoom::Cycle)
+    }
+
+    fn toggle_equation(&mut self) {
+        if self.equation.stem().is_some() {
+            self.stop_equation();
+        } else {
+            self.start_equation();
+        }
+    }
+
+    fn start_equation(&mut self) {
+        if let Some(stem) = self.equation_stem() {
+            let audio = Arc::clone(&self.lanes[self.focus].data.audio);
+            self.equation.start(stem, audio, self.scale.terms());
+        }
+    }
+
+    fn stop_equation(&mut self) {
+        self.equation.stop();
+        self.transport.restore();
+    }
+
+    fn change_terms(&mut self, more: bool) {
+        let before = self.scale.terms();
+        if self.equation_stem().is_some() {
+            self.scale.change_terms(more);
+        }
+        if self.scale.terms() != before && self.equation.stem().is_some() {
+            self.start_equation();
         }
     }
 
@@ -169,6 +224,11 @@ impl App {
     /// Lets time pass; call once per frame, before drawing. Playback itself
     /// follows the audio clock and not the calls to this.
     pub(crate) fn tick(&mut self, now: Instant) -> Result<()> {
+        match self.equation.poll() {
+            Some((stem, Some(sound))) => self.transport.replace(stem, sound)?,
+            Some((_, None)) => self.transport.restore(),
+            None => {}
+        }
         Ok(self.transport.tick(now)?)
     }
 
@@ -216,7 +276,11 @@ impl App {
             theme: &self.theme,
             beats: self.beats.as_ref(),
         };
-        let ctx = ViewCtx::new(&scene, overview.width);
+        let mut ctx = ViewCtx::new(&scene, overview.width);
+        let window = self.cycle_window(scene.cursor);
+        if let Some(window) = window {
+            ctx.show_cycle(window, self.transport.is_playing(), self.equation.badge());
+        }
         overview::render(frame, overview, &ctx, &self.mix);
         let shown: Vec<_> = (0..self.lanes.len())
             .filter(|&index| self.is_shown(index))
@@ -231,7 +295,7 @@ impl App {
             .collect();
         views::render(frame, lanes, &ctx, &shown);
         let tempo = views::tempo(self.beats.as_ref(), self.transport.shown());
-        let tempo = self.render_status(frame, status, tempo.unwrap_or_default());
+        let tempo = self.render_status(frame, status, window, tempo.unwrap_or_default());
         self.render_header(frame, header, &tempo);
     }
 
@@ -288,8 +352,14 @@ impl App {
     }
 
     /// `tempo` comes after the zoom level, with the formula if there is room. It is
-    /// returned if it does not fit at all.
-    fn render_status(&self, frame: &mut Frame<'_>, area: Rect, tempo: String) -> String {
+    /// returned if it does not fit at all. `cycle` is what Cycle zoom shows.
+    fn render_status(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        cycle: Option<Window>,
+        tempo: String,
+    ) -> String {
         let state: Span<'_> = if self.transport.is_playing() {
             " ▶ playing ".fg(self.theme.guitar).bold()
         } else {
@@ -300,7 +370,10 @@ impl App {
             format_time(self.transport.shown()),
             format_time(self.transport.duration())
         );
-        let zoom = format!("  {}", self.scale.label());
+        let zoom = match cycle {
+            Some(window) => format!("  Cycle {:.0} ms", window.length() * 1_000.0),
+            None => format!("  {}", self.scale.label()),
+        };
         let [left, right] = Layout::horizontal([
             Constraint::Fill(1),
             Constraint::Length(Line::from(HINTS).width() as u16),
@@ -362,6 +435,8 @@ pub(crate) struct Transport {
     engine: Engine,
     /// Kept to go on without a device if it fails.
     audio: Audio,
+    /// What is played in place of a stem, kept for the same reason.
+    replaced: Option<(StemId, Arc<AudioBuffer>)>,
     /// Smooths the clock of a device.
     clock: Clock,
     /// Set when no device is used.
@@ -406,6 +481,7 @@ impl Transport {
             Ok(engine) => Ok(Self {
                 engine,
                 audio,
+                replaced: None,
                 clock: Clock::new(0.0, now),
                 silent: None,
                 problem: None,
@@ -428,6 +504,7 @@ impl Transport {
         Ok(Self {
             engine: engine(output.clone(), &audio)?,
             audio,
+            replaced: None,
             clock: Clock::new(0.0, now),
             silent: Some(SilentClock {
                 output,
@@ -450,6 +527,9 @@ impl Transport {
             for Track { id, .. } in &old.audio.stems {
                 self.engine.set_mute(*id, old.engine.is_muted(*id));
                 self.engine.set_solo(*id, old.engine.is_soloed(*id));
+            }
+            if let Some((stem, sound)) = old.replaced {
+                self.replace(stem, sound)?;
             }
             self.engine.seek(position);
             self.started = playing;
@@ -485,6 +565,21 @@ impl Transport {
     fn seek(&mut self, t: Seconds) {
         self.engine.seek(t);
         self.clock.jump(self.position());
+    }
+
+    /// Plays `sound` in place of a stem.
+    fn replace(&mut self, stem: StemId, sound: Arc<AudioBuffer>) -> Result<(), PlaybackError> {
+        self.engine.replace_audio(stem, Arc::clone(&sound))?;
+        self.replaced = Some((stem, sound));
+        Ok(())
+    }
+
+    /// Plays every stem itself again.
+    fn restore(&mut self) {
+        if let Some((stem, _)) = self.replaced.take() {
+            // Fails only for a stem that the engine does not have.
+            let _ = self.engine.restore_audio(stem);
+        }
     }
 
     fn toggle_mute(&mut self, stem: StemId) {
@@ -533,7 +628,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use mg_core::testsignal::{click_track, kick, sine, white_noise};
+    use mg_core::testsignal::{HarmonicTone, click_track, kick, sine, white_noise};
+    use mg_core::{PitchFrame, PitchTrack};
     use mg_playback::RenderFn;
     use mg_project::{Cache, FakeSeparator, Request, StemSource};
     use mg_tui::{ColorDepth, EnvelopeWidget};
@@ -1784,6 +1880,192 @@ mod tests {
         }
     }
 
+    /// A bass of 110 Hz with harmonics, a vocal of 440 Hz and drums without a pitch,
+    /// at Cycle zoom with the bass in focus. Everything played is recorded.
+    fn cycle_app() -> (App, Instant) {
+        let bass = mono(HarmonicTone::new(110.0, &[0.3, 0.2, 0.1]).render(2.0));
+        let vocals = mono(sine(440.0, 0.2, 2.0));
+        let drums = mono(click_track(120.0, 2.0));
+        let mut project = project(&[
+            (StemId::Bass, &bass),
+            (StemId::Vocals, &vocals),
+            (StemId::Drums, &drums),
+        ]);
+        for (id, f0_hz) in [(StemId::Bass, 110.0), (StemId::Vocals, 440.0)] {
+            let frame = PitchFrame {
+                f0_hz,
+                confidence: 0.9,
+            };
+            let track = PitchTrack {
+                hop_s: 0.01,
+                frames: vec![frame; 200],
+            };
+            project.pitch.insert(id, track);
+        }
+        let now = Instant::now();
+        let transport = Transport::silent(Audio::new(bass.clone(), &project), true, now).unwrap();
+        let mut app = App::new("song.wav".into(), 0.0, &bass, project, transport);
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.focused(), Some(StemId::Bass));
+        (app, now)
+    }
+
+    /// Lets no time pass until the equation is computed.
+    fn wait_for_equation(app: &mut App, now: Instant) {
+        let start = Instant::now();
+        while app.equation.badge() != "♪ equation" {
+            app.tick(now).unwrap();
+            assert!(start.elapsed().as_secs() < 60, "still computing");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The buffer that is played in place of the bass, and that it must be.
+    fn is_equation(app: &App, terms: usize) -> bool {
+        let bass = &app.lanes[1].data.audio;
+        let (stem, sound) = app.transport.replaced.as_ref().unwrap();
+        assert_eq!((*stem, sound.frames()), (StemId::Bass, bass.frames()));
+        sound.samples == mg_analysis::sinusoid::resynthesize(&bass.samples, SAMPLE_RATE, terms)
+    }
+
+    #[test]
+    fn e_plays_the_equation_until_it_is_pressed_again() {
+        let (mut app, start) = cycle_app();
+        let title = |app: &App| row(&draw(app, 100, 30), 4);
+        assert!(!title(&app).contains(['♪', '…']), "{}", title(&app));
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Char('k'));
+        }
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(title(&app).starts_with("▌▸Bass [S] […]"), "{}", title(&app));
+        wait_for_equation(&mut app, start);
+        assert!(title(&app).starts_with("▌▸Bass [S] [♪ equation] "));
+        assert!(is_equation(&app, 1));
+
+        press(&mut app, SPACE);
+        app.tick(after(start, 0.5)).unwrap();
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.transport.replaced.is_none());
+        assert!(!title(&app).contains(['♪', '…']));
+        app.tick(after(start, 1.0)).unwrap();
+        // What was heard: one sinusoid, and then the bass itself.
+        let heard = app.take_recording().channel(0);
+        let bass = &app.lanes[1].data.audio.samples;
+        let differs = |range: std::ops::Range<usize>| {
+            range
+                .into_iter()
+                .map(|i| (heard[i] - bass[i]).abs())
+                .fold(0.0, f32::max)
+        };
+        assert!(differs(1_000..22_000) > 0.1);
+        assert!(differs(22_400..44_000) < 1e-6);
+    }
+
+    #[test]
+    fn after_many_changes_the_last_number_of_terms_is_heard() {
+        let (mut app, start) = cycle_app();
+        press(&mut app, KeyCode::Char('e'));
+        for key in "KKKkkkkkkKk".chars() {
+            press(&mut app, KeyCode::Char(key));
+        }
+        assert_eq!(app.scale.terms(), 1);
+        wait_for_equation(&mut app, start);
+        assert!(is_equation(&app, 1));
+        // Nothing else arrives later.
+        std::thread::sleep(Duration::from_millis(50));
+        app.tick(start).unwrap();
+        assert!(is_equation(&app, 1) && app.equation.badge() == "♪ equation");
+
+        // While the next one is computed, the last one goes on.
+        press(&mut app, KeyCode::Char('K'));
+        assert!(is_equation(&app, 1) && app.equation.badge() == "♪ equation …");
+        wait_for_equation(&mut app, start);
+        assert!(is_equation(&app, 2));
+        // No change, so nothing to compute.
+        press(&mut app, KeyCode::Char('k'));
+        wait_for_equation(&mut app, start);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.equation.badge(), "♪ equation");
+    }
+
+    #[test]
+    fn another_lane_or_zoom_level_ends_the_equation() {
+        for key in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Char('1'),
+            KeyCode::Char('2'),
+        ] {
+            for finished in [true, false] {
+                let (mut app, start) = cycle_app();
+                press(&mut app, KeyCode::Char('e'));
+                if finished {
+                    wait_for_equation(&mut app, start);
+                }
+                // These keep it.
+                for other in ['3', '+', 'm', 'x'] {
+                    press(&mut app, KeyCode::Char(other));
+                }
+                assert_eq!(app.equation.stem(), Some(StemId::Bass));
+                assert_eq!(app.transport.replaced.is_some(), finished);
+                press(&mut app, key);
+                assert_eq!(app.equation.stem(), None, "{key}");
+                std::thread::sleep(Duration::from_millis(if finished { 0 } else { 50 }));
+                app.tick(start).unwrap();
+                assert!(app.transport.replaced.is_none(), "{key}");
+            }
+        }
+        // At the other levels the keys do nothing.
+        let (mut app, _) = cycle_app();
+        press(&mut app, KeyCode::Char('2'));
+        for key in ['e', 'k', 'K', 'K'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        assert_eq!((app.equation.stem(), app.scale.terms()), (None, 8));
+    }
+
+    #[test]
+    fn a_device_that_fails_takes_the_equation_along() {
+        let (app, start) = cycle_app();
+        let device = Device::new(true);
+        let unplugged = device.unplugged.clone();
+        let audio = app.transport.audio.clone();
+        let mut app = App {
+            transport: Transport::on(device, audio, start).unwrap(),
+            ..app
+        };
+        press(&mut app, KeyCode::Char('e'));
+        wait_for_equation(&mut app, start);
+        unplugged.store(true, Ordering::Relaxed);
+        app.tick(after(start, 0.1)).unwrap();
+        assert!(app.notice().is_some() && is_equation(&app, 8));
+    }
+
+    #[test]
+    fn a_sound_with_a_pitch_has_a_window_of_whole_periods() {
+        let (mut app, _) = cycle_app();
+        app.transport.seek(0.5);
+        for (key, ms, periods) in [('+', 45, 5), ('-', 36, 4), ('-', 27, 3), ('-', 27, 3)] {
+            press(&mut app, KeyCode::Char(key));
+            let status = row(&draw(&app, 100, 30), 29);
+            assert!(status.contains(&format!("  Cycle {ms} ms  ")), "{status}");
+            app.transport.seek(0.5);
+            // The arrows move by one window, so the wave looks the same.
+            for (code, sign) in [(KeyCode::Right, 1.0), (KeyCode::Left, 0.0)] {
+                press(&mut app, code);
+                let moved = app.transport.position() - 0.5;
+                let expected = sign * f64::from(periods) / 110.0;
+                assert!((moved - expected).abs() < 3e-5, "{key} {moved}");
+            }
+        }
+        // The drums have none.
+        press(&mut app, KeyCode::Down);
+        let status = row(&draw(&app, 100, 30), 29);
+        assert!(status.contains("  Cycle 10 ms  "), "{status}");
+    }
+
     fn any_key() -> impl Strategy<Value = Event> {
         let code = prop_oneof![
             Just(SPACE),
@@ -1794,7 +2076,8 @@ mod tests {
             Just(KeyCode::Tab),
             Just(KeyCode::Esc),
             Just(KeyCode::Enter),
-            prop::sample::select("mshs123+-=".chars().collect::<Vec<_>>()).prop_map(KeyCode::Char),
+            prop::sample::select("mshs1233+-=ekK".chars().collect::<Vec<_>>())
+                .prop_map(KeyCode::Char),
             any::<char>().prop_map(KeyCode::Char),
             any::<u8>().prop_map(KeyCode::F),
         ];

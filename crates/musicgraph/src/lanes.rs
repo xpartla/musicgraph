@@ -35,7 +35,6 @@ pub(crate) struct LaneData {
     pub(crate) id: StemId,
     pub(crate) title: &'static str,
     /// The samples, 44.1 kHz stereo.
-    #[allow(dead_code, reason = "for step 18")]
     pub(crate) audio: Arc<AudioBuffer>,
     /// Peaks and loudness.
     pub(crate) envelope: EnvelopePyramid,

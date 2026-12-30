@@ -187,6 +187,7 @@ fn only_a_soloed_lane_is_heard() {
 
 #[test]
 fn zoom_keys_change_the_indicator_and_the_window() {
+    // At Cycle zoom, whole periods of the vocals: 4, 5 and 4 of 440 Hz.
     let song = Song::new();
     let mut session = song.open(100, 30);
     assert!(session.find_text("  Phrase 6 s  ").is_some());
@@ -195,9 +196,9 @@ fn zoom_keys_change_the_indicator_and_the_window() {
         ("-", "  Phrase 6 s  "),
         ("-", "  Phrase 4 s  "),
         ("1", "  Song  "),
-        ("3", "  Cycle 20 ms  "),
-        ("+", "  Cycle 30 ms  "),
-        ("-", "  Cycle 20 ms  "),
+        ("3", "  Cycle 9 ms  "),
+        ("+", "  Cycle 11 ms  "),
+        ("-", "  Cycle 9 ms  "),
         ("2", "  Phrase 4 s  "),
     ] {
         session.send_text(key).unwrap();
