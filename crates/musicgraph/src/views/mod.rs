@@ -230,6 +230,12 @@ impl Lane {
             cycle: RefCell::default(),
         }
     }
+
+    /// Whether everything that the last picture asked for is computed.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.pitched.borrow().is_idle()
+    }
 }
 
 /// A lane and the state of its badges.
@@ -392,6 +398,7 @@ fn envelope(ctx: &ViewCtx<'_>, lane: &LaneData, parts: usize) -> (Vec<(f32, f32)
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, LazyLock};
+    use std::time::Instant;
 
     use mg_core::testsignal::white_noise;
     use mg_core::{AudioBuffer, SAMPLE_RATE};
@@ -443,6 +450,19 @@ mod tests {
         };
         terminal.draw(frame).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    /// [`draw`], once everything is computed in the background.
+    fn draw_finished(scene: &Scene<'_>, lanes: &[Lane], width: u16, height: u16) -> Buffer {
+        let start = Instant::now();
+        loop {
+            let buffer = draw(scene, lanes, width, height);
+            if lanes.iter().all(Lane::is_idle) {
+                return buffer;
+            }
+            assert!(start.elapsed().as_secs() < 60, "still computing");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -566,7 +586,7 @@ mod tests {
         );
         // In the other levels every lane has its plot.
         let phrase = draw(&scene(Zoom::Phrase, 0.1, 1.0), &lanes, 60, 20);
-        assert!(row(&phrase, 1).contains("not implemented"));
+        assert!(row(&phrase, 1).starts_with("▌ Vocals"));
         assert_ne!(phrase[(22, 4)].symbol(), " ");
     }
 
@@ -607,7 +627,7 @@ mod tests {
             let at = |cursor| {
                 let mut scene = scene(Zoom::Phrase, cursor, duration);
                 scene.scale.phrase = phrase;
-                draw(&scene, &lanes, width, 12)
+                draw_finished(&scene, &lanes, width, 12)
             };
             let plot = width - 1;
             let column = f64::from(Scale::PHRASE_S[phrase]) / f64::from(plot);
@@ -620,8 +640,14 @@ mod tests {
                     .collect();
                 prop_assert_eq!(cursor, [1 + plot / 3]);
             }
+            let cursor = 1 + plot / 3;
             for y in [2, 3, 4, 5, 8, 9, 10, 11] {
                 for x in 1..width - 1 {
+                    // In the first lane the names of the notes stand still, and the cursor
+                    // changes the colours of the spectrogram.
+                    if y < 6 && (x < 3 || x == cursor || x + 1 == cursor) {
+                        continue;
+                    }
                     let (old, new) = (&now[(x + 1, y)], &next[(x, y)]);
                     prop_assert_eq!((old.symbol(), old.fg), (new.symbol(), new.fg), "{} {}", x, y);
                 }

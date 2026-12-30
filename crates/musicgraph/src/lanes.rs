@@ -35,7 +35,7 @@ pub(crate) struct LaneData {
     pub(crate) id: StemId,
     pub(crate) title: &'static str,
     /// The samples, 44.1 kHz stereo.
-    #[allow(dead_code, reason = "for steps 16 and 18")]
+    #[allow(dead_code, reason = "for step 18")]
     pub(crate) audio: Arc<AudioBuffer>,
     /// Peaks and loudness.
     pub(crate) envelope: EnvelopePyramid,
@@ -205,7 +205,6 @@ struct Finished<T> {
     used: u64,
 }
 
-#[allow(dead_code, reason = "for step 16")]
 impl<T: Send + Sync + 'static> Tiles<T> {
     /// Tiles of `length` seconds. `compute` makes the one between two times; it
     /// runs on another thread. Of the tiles that are not in view, the ones used
@@ -267,6 +266,12 @@ impl<T: Send + Sync + 'static> Tiles<T> {
                 (index as f64 * self.length, tile)
             })
             .collect()
+    }
+
+    /// Whether nothing is being computed.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.pending.is_empty()
     }
 
     fn start(&self, index: u64) {
