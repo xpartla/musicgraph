@@ -117,3 +117,33 @@ wrong model for strummed chords; this is the right one.
 - Note from step 09: raise the `version` of the `Chords` stage in
   `crates/mg-project/src/stages.rs` in the same pull request. Otherwise songs
   that were analysed with the stub keep its empty result.
+
+**Fixed later: slow tests**
+
+- Mutation testing in CI ran out of its 28 minutes for pull requests that change
+  `mg-analysis`: every mutant runs all tests of the crate, and those took more than
+  half a minute. Most of that was unoptimised code in `mg-dsp` (the transforms) and
+  `mg-core` (the test signals). Both crates are now optimised in debug builds, too,
+  in the root `Cargo.toml`. `mg-analysis` itself is not, so its mutants build as fast
+  as before.
+- No test, signal or limit was changed. `detect` gives the same result to the last bit
+  for the 448 single notes and 88 triads that were compared. 16 deliberate errors in
+  chords, beats and drums, the narrow range of notes from above among them, make the
+  same tests fail as before.
+- Debug builds on the development machine, in seconds. Single tests ran alone:
+
+  | | Before | After |
+  |---|---|---|
+  | all tests of `mg-analysis`, 4 threads | 31 to 48 | 2.8 to 3.1 |
+  | the same, CPU time | 107 to 153 | 10 to 11 |
+  | `a_tone_that_already_sounds_at_the_start_has_no_events` (drums) | 16.3 | 1.0 |
+  | `single_notes_of_all_heights_are_no_sure_chords` | 15.6 | 1.2 |
+  | `beats_are_in_order_and_inside` (beats) | 10.8 | 0.5 |
+  | `low_chords_are_found` | 7.7 | 0.7 |
+  | `without_a_beat_the_grid_is_empty` (beats) | 7.3 | 0.4 |
+  | `every_triad_has_its_label` | 4.5 | 0.3 |
+  | all tests of `mg-dsp` | 5.4 | 0.5 |
+  | building `mg-dsp` after a change | 0.9 to 1.1 | 1.6 to 2.3 |
+
+- Two of the 16 errors are noticed neither before nor after: a range that ends one
+  note lower, at MIDI 126, and `detect` without its call of `damp`.
