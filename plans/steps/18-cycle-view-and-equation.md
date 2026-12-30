@@ -163,6 +163,8 @@ after are the same in every cell. What took the time, at 30 Hz:
 - The sums of the partials and the trigger: 1.6 ms, now 1.2 ms.
 
 A new test also checks that the thread does not compute an equation that a newer one has replaced.
+Peaks of exactly the same height are now sorted by frequency (`peaks.rs`). Their order depended on
+how many were sorted, so fewer terms were not always the first ones of many.
 `drums_have_no_fundamental` could read the screen in the middle of a redraw, and failed once. It now
 waits for the status row, which is drawn last.
 
