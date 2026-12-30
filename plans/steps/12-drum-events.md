@@ -99,12 +99,19 @@ Using the three drum test sounds from `mg-core::testsignal`:
 - Limits are relative to the loud hits of the whole stem. The rock pattern played 12 dB
   below the rest of a stem loses a quarter of its hi-hats, 15 dB below also its kicks and
   snares, and at 18 dB below nothing is found.
+- Fast kicks that ring long are lost, because the level before a hit still holds the kick
+  before it. Of eight test kicks 100 ms apart (sixteenths at 150 BPM) one is found and
+  the others are reported as `Other`; from 105 ms apart all are found. Shorter kicks are
+  found every 80 ms, and "Aces High" has kicks 97 to 125 ms apart.
 - Steady noise gives false kicks, a few per second, with confidence up to 0.9. A stem
   that holds only hiss above `min_peak` may show the same.
 - When a range starts while a cymbal or drum still rings, the ringing often counts as one
   hit at time 0. It fades like a soft hit, and what was before cannot be known. Cutting
   the two 30 s stems at places away from any hit gave one in 54 of 147 and 21 of 70 cases.
 - A loud sound that breaks off within one sample makes a click, which can be reported.
+  A bass note cut off by the end of the range rarely does so, in its last milliseconds.
+- A bass note at 31 or 32 Hz with a weak fundamental can give a kick at time 0, with
+  confidence 0.1.
 - Snares and toms played as a fast fill are mixed up.
 
 **Contract changes**
