@@ -22,7 +22,7 @@ arithmetic."
    the last column; leave such ticks and hits out until they are in view.
 2. Chord strip: a one-row strip of chord labels above the guitar lane (and the
    other lane if it has chords), at Song and Phrase zoom. Labels with
-   confidence below 0.3 are dimmed. A label is omitted when its segment is too
+   confidence below 0.02 are dimmed. A label is omitted when its segment is too
    narrow to fit.
 3. `song.rs`: envelope per lane (already there from step 14), plus for the
    drums lane a row of hit dots under the envelope, coloured by kind.
@@ -109,15 +109,18 @@ half or double the felt tempo.
   all "N" has no strip. A label is shown while it is in view as a whole. The current
   chord is marked over its whole length, also when its label does not fit.
 
-**Chord confidence, for the user to decide.** `DIM_CHORD_BELOW` in `overlays.rs` has the
-value of the plan, 0.3, and with it every label of both recordings is dimmed:
+**Chord confidence.** Labels below `DIM_CHORD_BELOW` in `overlays.rs` are dimmed. The plan
+had 0.3, and with it every label of both recordings was dimmed, because real songs give
+only about 0 to 0.08:
 
 | Recording | chords | lowest | median | highest |
 |---|---|---|---|---|
 | Let It Die, 2:00 to 2:30 | 10 | 0.00 | 0.040 | 0.077 |
 | Aces High, 0:20 to 0:50 | 16 | 0.00 | 0.007 | 0.049 |
 
-Suggested: 0.02. It leaves 7 of 10 and 4 of 16 labels bright.
+The user decided on 0.02 (2026-12-30). It leaves 7 of 10 and 4 of 16 labels bright, seen
+in the colours on the screen for both ranges. The number in the readout is rounded, so a
+chord of 0.019 reads 0.02 and is dimmed.
 
 **Known limits**
 
@@ -166,6 +169,9 @@ Aces High, paused at 6 s of the range, left 104 columns:
 
 **Fixed later**
 
+- Every chord name was dimmed: the limit was 0.3 and is now 0.02, see "Chord
+  confidence" above. `chords_are_named_where_they_start` checks a label just below the
+  limit and one exactly at it.
 - The scrolling property test left out the chord strip and the bar lines through the
   pitched lanes. `one_column_further_on_the_picture_is_the_same_but_moved` now compares
   the labels, the mark of the current chord and the finished plots of all its lanes, and

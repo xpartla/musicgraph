@@ -12,8 +12,9 @@ use ratatui::style::{Color, Modifier, Style};
 use super::{Caption, Placed, TOLERANCE, ViewCtx, Zoom};
 use crate::lanes::LaneData;
 
-/// Chords with a confidence below this are dimmed.
-const DIM_CHORD_BELOW: f32 = 0.3;
+/// Chords with a confidence below this are dimmed. Even clear chords of real songs
+/// hardly reach 0.08, see "Decisions" in the file of step 17.
+const DIM_CHORD_BELOW: f32 = 0.02;
 
 /// The label of a stretch without a chord.
 const NO_CHORD: &str = "N";
@@ -685,10 +686,10 @@ pub(super) mod tests {
         let mut picture = guitar(
             Zoom::Song,
             vec![
-                chord(0.0, 4.0, "C", 0.31),
-                chord(4.0, 8.0, "G#m", 0.29),
-                chord(8.0, 12.0, "N", 0.05),
-                chord(12.0, 20.0, "F", 0.3),
+                chord(0.0, 4.0, "C", 0.03),
+                chord(4.0, 8.0, "G#m", 0.019),
+                chord(8.0, 12.0, "N", 0.01),
+                chord(12.0, 20.0, "F", 0.02),
             ],
         );
         picture.cursor = 5.0;
@@ -708,13 +709,13 @@ pub(super) mod tests {
         assert_eq!(marked, (21..41).collect::<Vec<_>>());
         assert!(buffer[(22, 3)].modifier.contains(Modifier::BOLD));
         assert!(!buffer[(1, 3)].modifier.contains(Modifier::BOLD));
-        assert!(row(&buffer, 2).ends_with(" G#m · confidence 0.29"));
+        assert!(row(&buffer, 2).ends_with(" G#m · confidence 0.02"));
 
         for (cursor, text) in [
-            (3.999, " C · confidence 0.31"),
-            (4.0, " G#m · confidence 0.29"),
+            (3.999, " C · confidence 0.03"),
+            (4.0, " G#m · confidence 0.02"),
             (9.0, " no chord"),
-            (20.0, " F · confidence 0.30"),
+            (20.0, " F · confidence 0.02"),
         ] {
             picture.cursor = cursor;
             assert!(row(&picture.draw(100, 10), 2).ends_with(text), "{text}");
@@ -841,7 +842,8 @@ pub(super) mod tests {
         let chords = (0..(duration / 0.7) as u32).map(|i| {
             let start = f64::from(i) * 0.7;
             let label = ["C#m", "G", "N", "A#m"][i as usize % 4];
-            chord(start, (start + 0.7).min(duration), label, 0.1)
+            let confidence = if i % 3 == 0 { 0.01 } else { 0.1 };
+            chord(start, (start + 0.7).min(duration), label, confidence)
         });
         picture.lanes[1].data.chords = Some(chords.collect());
         picture
