@@ -168,6 +168,26 @@ mod tests {
         }
     }
 
+    /// Each one takes a second for a long song, so quick changes would add up.
+    #[test]
+    fn requests_that_were_replaced_are_not_computed() {
+        let (sender, results) = channel();
+        let requests = spawn(sender, Arc::new(AtomicU64::new(3)));
+        for number in 1..=3 {
+            let stem = stem();
+            let request = Request {
+                number,
+                stem,
+                terms: 1,
+            };
+            requests.send(request).unwrap();
+        }
+        // The thread ends after the last one.
+        drop(requests);
+        let computed: Vec<u64> = results.iter().map(|(number, _)| number).collect();
+        assert_eq!(computed, [3]);
+    }
+
     #[test]
     fn only_the_newest_request_is_answered() {
         let audio = stem();

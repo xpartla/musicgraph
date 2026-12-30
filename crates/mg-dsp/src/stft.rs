@@ -3,6 +3,7 @@
 //! Spectra are not scaled: a sine of amplitude `A` in the middle of a bin has
 //! magnitude `A · window length / 4`. [`crate::peaks`] undoes that.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use realfft::{RealFftPlanner, RealToComplex};
@@ -12,6 +13,21 @@ pub use realfft::num_complex::Complex;
 /// Squared-window sums below this are treated as this much, so that the first
 /// and last few samples of an inverse fade instead of amplifying errors.
 const MIN_OVERLAP: f32 = 1e-3;
+
+thread_local! {
+    /// Keeps the plans it has made, because making one takes longer than using it.
+    static PLANNER: RefCell<RealFftPlanner<f32>> = RefCell::new(RealFftPlanner::new());
+}
+
+/// Plans a transform. Plans for powers of two are kept for the rest of the thread;
+/// there are only a few of them, but any number of other lengths.
+fn plan_forward(n_fft: usize) -> Arc<dyn RealToComplex<f32>> {
+    if n_fft.is_power_of_two() {
+        PLANNER.with_borrow_mut(|planner| planner.plan_fft_forward(n_fft))
+    } else {
+        RealFftPlanner::new().plan_fft_forward(n_fft)
+    }
+}
 
 /// A periodic Hann window: `0.5 − 0.5·cos(2πi/n)`.
 pub fn hann(n: usize) -> Vec<f32> {
@@ -45,7 +61,7 @@ impl Stft {
     ///
     /// Pass the same `window_len` to [`crate::peaks::spectral_peaks_into`].
     pub fn zero_padded(window_len: usize, n_fft: usize) -> Self {
-        let fft = RealFftPlanner::new().plan_fft_forward(n_fft.max(1));
+        let fft = plan_forward(n_fft.max(1));
         Self {
             window: hann(window_len.min(n_fft)),
             input: fft.make_input_vec(),

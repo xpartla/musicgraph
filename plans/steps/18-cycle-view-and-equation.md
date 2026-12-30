@@ -147,7 +147,26 @@ jumping around.
 
 **Measured** (release build, 200×50, a new position each time, 64 terms, the longest window):
 1.7 to 2.0 ms per frame without a pitch, 3.0 to 3.3 ms at 110 Hz and 7.0 to 7.4 ms at 41.2 Hz, the
-lowest note of a bass, where the window is 194 ms long (limit 8).
+lowest string of a four-string bass, where the window is 194 ms long (limit 8).
+
+**Fixed later: too slow for low notes.** The nightly check took 10.5 ms at 41.2 Hz, because its
+computer is slower. The lowest pitch that is found is 30 Hz, with a window of 267 ms, and that took
+8.6 to 8.8 ms here. `a_frame_at_cycle_zoom_takes_under_8_ms` now covers it too. Now it is 3.3 ms at
+30 Hz, 2.8 ms at 41.2 Hz, 1.7 ms at 110 Hz and 1.6 ms without a pitch. 840 pictures from before and
+after are the same in every cell. What took the time, at 30 Hz:
+
+- `harmonic_amplitudes` called sine and cosine for every sample and harmonic: 3.1 ms, now 0.2 ms.
+- `analyze_frame` measured all 2,000 peaks of the noise to use 64 of them, and planned its
+  transform for every picture: 1.7 ms, now 0.3 ms. It now measures the strongest first, and
+  `Stft` keeps the plans for powers of two.
+- `LineWidget` drew one line per sample: 0.8 ms, now 0.2 ms with one line per column of dots.
+- The sums of the partials and the trigger: 1.6 ms, now 1.2 ms.
+
+A new test also checks that the thread does not compute an equation that a newer one has replaced.
+Peaks of exactly the same height are now sorted by frequency (`peaks.rs`). Their order depended on
+how many were sorted, so fewer terms were not always the first ones of many.
+`drums_have_no_fundamental` could read the screen in the middle of a redraw, and failed once. It now
+waits for the status row, which is drawn last.
 
 **Tests checked by breaking the code on purpose**: 16 changes to the trigger, the fit, the text
 while playing, the cursor and the swap of the sound. Eleven made a test fail at once. Four

@@ -128,6 +128,8 @@ fn more_terms_and_longer_windows_show_in_the_readout() {
     assert!((before - 27.5).abs() < 0.2, "{before}");
     session.send_text("+").unwrap();
     session.wait_for_text("(5 periods)", TIMEOUT).unwrap();
+    // The status row is drawn last.
+    session.wait_for_text("  Cycle 45 ms  ", TIMEOUT).unwrap();
     let after = resolution(&session.screen());
     assert!((after - 22.0).abs() < 0.2, "{after}");
     quit(&mut session);
@@ -176,6 +178,8 @@ fn drums_have_no_fundamental() {
     session.send_key(Key::Down).unwrap();
     session.wait_for_text("▌▸Drums", TIMEOUT).unwrap();
     session.wait_for_text(" · no pitch", TIMEOUT).unwrap();
+    // The status row is drawn last, so everything above it is complete.
+    session.wait_for_text("  Cycle 20 ms  ", TIMEOUT).unwrap();
     let screen = session.screen();
     assert!(screen.find_text("f₀").is_none(), "{}", screen.text());
     assert!(screen.find_text("window 20.0 ms · Δf = 50.0 Hz").is_some());
