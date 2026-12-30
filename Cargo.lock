@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "mg-analysis"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mg-core",
  "mg-dsp",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "mg-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "mg-dsp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mg-core",
  "mg-io",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "mg-e2e"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "mg-io"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flacenc",
  "hound",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "mg-playback"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "assert_no_alloc",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "mg-project"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "mg-analysis",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "mg-separate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "hound",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "mg-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "insta",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "musicgraph"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
