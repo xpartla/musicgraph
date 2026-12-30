@@ -73,14 +73,18 @@ and `sinusoid::harmonic_amplitudes`, the functions of tasks 4 and 6.
   review tried 750 frequencies from 30 Hz to 22 kHz: about 40 % are above −60 dB,
   the worst from 60 Hz up is −59.1 dB, and below that it reaches −51.9 dB (30 Hz).
   That is the limit of 4096/1024 frames with ±2 bins; wider lobes make it worse.
+  Approved by the user on 2026-12-30: the −60 dB limit applies to the 440 Hz test
+  tone only.
 - **More terms can cost a trace.** Each frame gets closer with every term, and so
   `frame_residual_db` never grows with K; the test is exact. In `resynthesize` the
   frames overlap, and what one leaves out can cancel what its neighbour leaves
   out. The largest rise known is 0.19 % of the signal's energy, in a mix of low
   tones 590 samples long. The signals of the property test rose by up to 0.094 %
-  in 60 000 cases of the review; three of them, all shorter than 200 samples, rose
-  by more than the 0.01 % that the test allows. On the ten harmonics there is no
-  rise.
+  in 60 000 cases of the review. Approved by the user on 2026-12-30: the error of
+  the rebuilt sound may rise by up to 0.5 % of the signal's energy when terms are
+  added. The property test allows that much and no more. (It allowed 0.01 % at
+  first, which three of the 60 000 cases exceeded; one is now a fixed test.) On the
+  ten harmonics there is no rise.
 - **All peaks give the input back.** Between peaks lie bins that belong to none, so
   a frame with fewer than K peaks is kept whole. Noise needs
   between 512 and 900 peaks.

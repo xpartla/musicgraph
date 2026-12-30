@@ -383,6 +383,10 @@ mod tests {
     const SR: u32 = SAMPLE_RATE;
     const TEN_HARMONICS: [f32; 10] = [0.3, 0.2, 0.15, 0.1, 0.08, 0.06, 0.05, 0.04, 0.03, 0.02];
 
+    /// Share of a signal's energy by which the error of the rebuilt sound may rise
+    /// when terms are added.
+    const ALLOWED_RISE: f64 = 0.005;
+
     fn partial(freq_hz: f32, amp: f32, phase: f32) -> Partial {
         Partial {
             freq_hz,
@@ -545,6 +549,24 @@ mod tests {
         assert!(few > -3.0 && few < 0.0, "{few}");
         assert!(residual_at(&x, 4096) < -100.0);
         assert!(resynthesize(&x, SR, 0).iter().all(|y| *y == 0.0));
+    }
+
+    /// A short signal from the review whose error rises by 0.094 % from K = 2 to 4.
+    #[test]
+    fn a_known_rise_with_k_stays_small() {
+        let mut x = white_noise(6_242_574_030_313_069_604, 0.462_271_1f32.powi(4), 0.3);
+        x.truncate(49);
+        // Both tones start with the signal.
+        let tones = [
+            partial(6_759.108, 0.427_252_38, -2.952_628),
+            partial(1_262.643_2, 0.029_190_643, -1.262_081_7),
+        ];
+        for (x, y) in x.iter_mut().zip(evaluate(&tones, SR, 0.0, 49)) {
+            *x += y;
+        }
+        let [two, four] = [2, 4].map(|k| share(residual_at(&x, k)));
+        assert!(four > two, "no longer an example: {two} {four}");
+        assert!(four < two + ALLOWED_RISE, "{two} {four}");
     }
 
     /// Joining pieces changes nothing, and the frames are where they should be.
@@ -758,17 +780,17 @@ mod tests {
 
         /// Frames overlap, and what one of them drops can cancel what another
         /// one drops. So an extra term can cost a trace of energy: up to 0.094 %
-        /// in 60 000 of these signals. 0.01 % is allowed.
+        /// in 60 000 of these signals. `ALLOWED_RISE` is what the owner accepts.
         #[test]
         fn residual_does_not_grow_with_k(x in any_signal()) {
-            let mut last = 1.0;
+            let mut lowest = 1.0;
             for k in [1, 2, 4, 16, 64] {
                 let y = resynthesize(&x, SR, k);
                 prop_assert_eq!(y.len(), x.len());
                 prop_assert!(y.iter().all(|y| y.is_finite()));
                 let missed = share(residual_db(&x, &y));
-                prop_assert!(missed <= last + 1e-4, "k {}: {} after {}", k, missed, last);
-                last = missed;
+                prop_assert!(missed <= lowest + ALLOWED_RISE, "k {}: {} after {}", k, missed, lowest);
+                lowest = missed.min(lowest);
             }
         }
     }
