@@ -56,6 +56,11 @@ heard. `musicgraph --help` lists all options.
   the equation for it, and its harmonics. The equation is a sum of cosines. With
   one term a note sounds like a pure tone, with more terms closer to the original.
 
+Pitch is followed for vocals, bass and guitar only. Other and piano show their
+notes in the phrase view without a line or a named pitch. In the cycle view the
+waves of other, piano and drums do not stand still, and a spectrum takes the place
+of the harmonics.
+
 Beats, bars, chords, drum hits and pitches are found by the program and can be
 wrong. Bars are always counted in fours, and large changes of tempo are not
 followed. A mute or solo stays on when `h` hides the lane.
