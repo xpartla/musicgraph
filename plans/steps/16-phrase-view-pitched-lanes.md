@@ -154,3 +154,10 @@ The left 76 columns of the vocals in "Let It Die", paused at 2:00:
 ▌                                                     ▀▀⢀⣀⠤⠤⠤⠤⠤⠤⠤⡀▀▀▀⠐⠤⠤⡄▀▀▀
 ▌                                                     ⠉⠉⠁▀▀▀▀▀▀▀▀⠈▀▀▀▀▀▀⠈▀▀▀
 ```
+
+**Fixed later**
+
+- No test noticed which of the two pixels of a cell is kept as the background of the
+  contour: where they were compared, both were the same semitone. Now
+  `the_brighter_pixel_is_behind_the_contour` has two semitones in each cell and one note in
+  the upper and one in the lower pixel. The code was right.
