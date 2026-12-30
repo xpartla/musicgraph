@@ -15,4 +15,5 @@ mg-dsp.workspace = true
 
 [dev-dependencies]
 mg-io.workspace = true
+mg-separate.workspace = true
 proptest = "1.12.0"

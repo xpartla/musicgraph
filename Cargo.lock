@@ -1469,6 +1469,7 @@ dependencies = [
  "mg-core",
  "mg-dsp",
  "mg-io",
+ "mg-separate",
  "proptest",
 ]
 
