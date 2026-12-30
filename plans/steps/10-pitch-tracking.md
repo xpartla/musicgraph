@@ -89,6 +89,23 @@ Using `mg-core::testsignal`:
   away. The long window alone read a 6 Hz, ±50 cent vibrato on the bass as
   32 to 35 cents, and the ends of the 220 to 330 Hz glide were 32 cents off. Tests:
   `vibrato_of_a_bass_is_measured`, `a_glide_is_followed_with_the_long_window`.
+- **The second measurement counts only where the sound repeats well.** Its weight falls
+  from 1 to 0 as the mismatch rises from 0.02 to 0.04, and moving the pitch adds to the
+  mismatch, up to 0.04 for a semitone. Without the first, frames across a new pluck
+  were up to a semitone off, although the note was steady; without the second, two
+  guitar strings that beat against each other had the same effect. Tests:
+  `a_note_that_is_plucked_again_stays_steady`,
+  `the_nearest_of_equal_periods_is_measured`. On steady stretches of the real bass
+  stems (30 s each), this many frames are more than 20 cents from the median of
+  their neighbours:
+
+  | Song | First measurement only | Second always | Now |
+  |---|---|---|---|
+  | Let It Die | 0.1 % | 3.7 % | 0.3 % |
+  | Aces High | 0 % | 11.5 % | 0.3 % |
+
+  The price: next to noise 15 dB below the note, the bass depth of a 7 Hz, ±50 cent
+  vibrato reads 33 to 35 cents instead of about 46.
 - **The path runs over the candidates themselves**, not over pitch bins, so the pitch
   keeps its full precision. Steady tones are within 0.4 cents.
 - **The thresholds have a mean of 0.25**, where the paper uses 0.1 to 0.2. Separated
