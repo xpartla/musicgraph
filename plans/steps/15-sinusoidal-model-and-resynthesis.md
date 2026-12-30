@@ -119,8 +119,8 @@ and `sinusoid::harmonic_amplitudes`, the functions of tasks 4 and 6.
   - Phases use the minus sign `−` (U+2212). A line that does not fit even without
     terms is cut and ends in `…`.
   - The offset of a signal (0 Hz) is never a term, and neither are its side lobes.
-- **Outside "Owns":** `mg-analysis` has `mg-io` and `mg-separate` as
-  dev-dependencies, because the real-recordings test needs real stems. The test
+- **Real stems.** The real-recordings test uses the dev-dependencies `mg-io` and
+  `mg-separate`, which `mg-analysis` already has from other steps. It
   separates ten seconds of each recording, so it loads the model.
 - **Real recordings**, seconds 60 to 70, residual in dB at K = 1, 8, 64:
 
