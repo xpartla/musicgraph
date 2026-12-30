@@ -1,0 +1,15 @@
+---
+source: crates/musicgraph/src/views/phrase_drums.rs
+expression: "TestBackend::with_lines(screen)"
+---
+"        │0:01     │0:02     │0:03     │0:04     │0:05     │  "
+"   ╵    ╵    ╵    │2   ╵    ╵    ╵    │3   ╵    ╵    ╵    │4 "
+"▌ Drums                   hi-hat · on the grid · strength 0.1"
+"▌  │    │    │    │    │    │    │    │    │    │    │    │  "
+"▌Kick   ●    │    ●    │    ●    │    ●    │    ●    │    ●  "
+"▌  │    │    │    │    │    │    │    │    │    │    │    │  "
+"▌Snare  │    ●    │    ●    │    ●    │    ●    │    ●    │  "
+"▌  │    │    │    │    │    │    │    │    │    │    │    │  "
+"▌Hi-hat ● ●  ● ●  ● ●  ● ●  ● ●  ● ●  ● ●  ● ●  ● ●  ● ●  ● ●"
+"▌  │    │    │    │    │    │    │    │    │    │    │    │  "
+"▌Other  │    │    │  ● │    │    │    │    │    │    │    │  "

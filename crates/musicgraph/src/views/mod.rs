@@ -12,6 +12,8 @@ mod phrase_drums;
 mod phrase_pitched;
 mod song;
 
+pub(crate) use overlays::{FORMULA, tempo};
+
 use std::cell::RefCell;
 use std::ops::Range;
 
@@ -141,7 +143,6 @@ pub(crate) struct ViewCtx<'a> {
     pub(crate) duration: Seconds,
     /// Amplitude at the top and bottom edge of every envelope.
     pub(crate) full_scale: f32,
-    #[allow(dead_code, reason = "for step 17")]
     pub(crate) beats: Option<&'a BeatGrid>,
 }
 
@@ -241,10 +242,8 @@ pub(crate) struct Strip<'a> {
 
 /// Where a lane that shows its plot was drawn.
 struct Placed<'a> {
-    #[allow(dead_code, reason = "for step 17")]
     lane: &'a LaneData,
     /// Rows between the title and the plot; see [`overlays::rows_above`].
-    #[allow(dead_code, reason = "for step 17")]
     above: Rect,
     plot: Rect,
 }
@@ -262,7 +261,7 @@ pub(crate) fn plot_columns(area: Rect) -> Rect {
 /// Draws the ruler and below it the lanes.
 pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, ctx: &ViewCtx<'_>, lanes: &[Strip<'_>]) {
     let [ruler, area] = Layout::vertical([
-        Constraint::Length(overlays::RULER_ROWS),
+        Constraint::Length(overlays::ruler_rows(ctx)),
         Constraint::Fill(1),
     ])
     .areas(area);
@@ -287,6 +286,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, ctx: &ViewCtx<'_>, lanes
             ])
             .areas(inner);
             caption = render_lane(frame, plot, ctx, strip.lane);
+            overlays::add_chord(ctx, lane, &mut caption);
             placed.push(Placed { lane, above, plot });
         }
         let title = LaneFrame::new(lane.title, ctx.theme.stem(lane.id), ctx.theme)
