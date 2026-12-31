@@ -12,16 +12,21 @@ mod phrase_drums;
 mod phrase_pitched;
 mod song;
 
+pub(crate) use cycle::{Settings, Window};
+pub(crate) use overlays::{FORMULA, tempo};
+
 use std::cell::RefCell;
 use std::ops::Range;
 
-use mg_core::{BeatGrid, Seconds, StemId};
+use cycle::Size;
+use mg_core::{BeatGrid, SAMPLE_RATE, Seconds, StemId};
 use mg_tui::{CursorOverlay, EnvelopeWidget, LaneFrame, Theme, TimeAxis};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Clear;
 
 use crate::lanes::LaneData;
+use crate::resynth::TERMS;
 
 /// Symbols for a loudness, from the lowest to the highest. The full block is left
 /// out, because it would hide the background.
@@ -48,8 +53,10 @@ pub(crate) struct Scale {
     pub(crate) zoom: Zoom,
     /// Index into [`Scale::PHRASE_S`].
     phrase: usize,
-    /// Index into [`Scale::CYCLE_MS`].
+    /// Index into [`Scale::CYCLE`].
     cycle: usize,
+    /// Index into [`TERMS`].
+    terms: usize,
 }
 
 impl Default for Scale {
@@ -58,20 +65,28 @@ impl Default for Scale {
             zoom: Zoom::Phrase,
             phrase: 3,
             cycle: 1,
+            terms: 3,
         }
     }
 }
 
 impl Scale {
     const PHRASE_S: [u16; 7] = [2, 3, 4, 6, 10, 15, 20];
-    const CYCLE_MS: [u16; 5] = [10, 20, 30, 40, 50];
+    /// Not less than three periods: with two, the harmonics are not told apart.
+    const CYCLE: [Size; 5] = [
+        Size { ms: 10, periods: 3 },
+        Size { ms: 20, periods: 4 },
+        Size { ms: 30, periods: 5 },
+        Size { ms: 40, periods: 6 },
+        Size { ms: 50, periods: 8 },
+    ];
 
     /// Makes the window one step longer or shorter, as far as that goes.
     pub(crate) fn resize(&mut self, longer: bool) {
         let (index, count) = match self.zoom {
             Zoom::Song => return,
             Zoom::Phrase => (&mut self.phrase, Self::PHRASE_S.len()),
-            Zoom::Cycle => (&mut self.cycle, Self::CYCLE_MS.len()),
+            Zoom::Cycle => (&mut self.cycle, Self::CYCLE.len()),
         };
         *index = if longer {
             (*index + 1).min(count - 1)
@@ -80,12 +95,32 @@ impl Scale {
         };
     }
 
-    /// How far one press of an arrow key moves.
+    /// Length of the window at Cycle zoom.
+    pub(crate) fn size(self) -> Size {
+        Self::CYCLE[self.cycle]
+    }
+
+    /// Number of terms of the equation.
+    pub(crate) fn terms(self) -> usize {
+        TERMS[self.terms]
+    }
+
+    /// Takes one step to more or fewer terms, as far as that goes.
+    pub(crate) fn change_terms(&mut self, more: bool) {
+        self.terms = if more {
+            (self.terms + 1).min(TERMS.len() - 1)
+        } else {
+            self.terms.saturating_sub(1)
+        };
+    }
+
+    /// How far one press of an arrow key moves. At Cycle zoom a sound with a pitch
+    /// has a window of its own, see [`Window`].
     pub(crate) fn seek_step(self) -> Seconds {
         match self.zoom {
             Zoom::Song => 5.0,
             Zoom::Phrase => f64::from(Self::PHRASE_S[self.phrase]) / 2.0,
-            Zoom::Cycle => f64::from(Self::CYCLE_MS[self.cycle]) / 1_000.0,
+            Zoom::Cycle => f64::from(self.size().ms) / 1_000.0,
         }
     }
 
@@ -94,7 +129,7 @@ impl Scale {
         match self.zoom {
             Zoom::Song => "Song".to_owned(),
             Zoom::Phrase => format!("Phrase {} s", Self::PHRASE_S[self.phrase]),
-            Zoom::Cycle => format!("Cycle {} ms", Self::CYCLE_MS[self.cycle]),
+            Zoom::Cycle => format!("Cycle {} ms", self.size().ms),
         }
     }
 
@@ -114,7 +149,7 @@ impl Scale {
                 (first * column, (first + f64::from(columns)) * column)
             }
             Zoom::Cycle => {
-                let length = f64::from(Self::CYCLE_MS[self.cycle]) / 1_000.0;
+                let length = f64::from(self.size().ms) / 1_000.0;
                 (cursor, cursor + length)
             }
         }
@@ -141,8 +176,9 @@ pub(crate) struct ViewCtx<'a> {
     pub(crate) duration: Seconds,
     /// Amplitude at the top and bottom edge of every envelope.
     pub(crate) full_scale: f32,
-    #[allow(dead_code, reason = "for step 17")]
     pub(crate) beats: Option<&'a BeatGrid>,
+    /// For the focused lane at Cycle zoom.
+    pub(crate) cycle: Settings,
 }
 
 /// The parts of a [`ViewCtx`] that do not depend on the size of the screen.
@@ -172,10 +208,33 @@ impl<'a> ViewCtx<'a> {
             duration: scene.duration,
             full_scale: scene.full_scale,
             beats: scene.beats,
+            cycle: Settings {
+                window: Window::fixed(scene.scale.size(), scene.cursor, SAMPLE_RATE),
+                terms: scene.scale.terms(),
+                playing: false,
+                badge: "",
+            },
         };
-        let song = ctx.parts_with_song(usize::from(columns));
-        ctx.song_columns = song.start as u16..song.end as u16;
+        ctx.find_song();
         ctx
+    }
+
+    fn find_song(&mut self) {
+        let song = self.parts_with_song(usize::from(self.columns));
+        self.song_columns = song.start as u16..song.end as u16;
+    }
+
+    /// Shows this window at Cycle zoom, in all lanes. `playing` says whether the
+    /// position moves, and `badge` is for the focused lane.
+    pub(crate) fn show_cycle(&mut self, window: Window, playing: bool, badge: &'static str) {
+        self.cycle = Settings {
+            window,
+            playing,
+            badge,
+            ..self.cycle
+        };
+        self.window = window.times();
+        self.find_song();
     }
 
     /// The window as an axis for the widgets.
@@ -187,7 +246,10 @@ impl<'a> ViewCtx<'a> {
     pub(crate) fn cursor_column(&self) -> Option<u16> {
         match self.zoom {
             Zoom::Phrase => (self.columns > 0).then_some(self.columns / 3),
-            Zoom::Song | Zoom::Cycle => self.axis().column(self.cursor, self.columns),
+            Zoom::Song => self.axis().column(self.cursor, self.columns),
+            // The window starts at the position, or where the wave rises next to it.
+            // Showing that distance would make the cursor jump about.
+            Zoom::Cycle => (self.columns > 0).then_some(0),
         }
     }
 
@@ -229,6 +291,12 @@ impl Lane {
             cycle: RefCell::default(),
         }
     }
+
+    /// Whether everything that the last picture asked for is computed.
+    #[cfg(test)]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.pitched.borrow().is_idle()
+    }
 }
 
 /// A lane and the state of its badges.
@@ -241,10 +309,8 @@ pub(crate) struct Strip<'a> {
 
 /// Where a lane that shows its plot was drawn.
 struct Placed<'a> {
-    #[allow(dead_code, reason = "for step 17")]
     lane: &'a LaneData,
     /// Rows between the title and the plot; see [`overlays::rows_above`].
-    #[allow(dead_code, reason = "for step 17")]
     above: Rect,
     plot: Rect,
 }
@@ -262,7 +328,7 @@ pub(crate) fn plot_columns(area: Rect) -> Rect {
 /// Draws the ruler and below it the lanes.
 pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, ctx: &ViewCtx<'_>, lanes: &[Strip<'_>]) {
     let [ruler, area] = Layout::vertical([
-        Constraint::Length(overlays::RULER_ROWS),
+        Constraint::Length(overlays::ruler_rows(ctx)),
         Constraint::Fill(1),
     ])
     .areas(area);
@@ -287,6 +353,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, ctx: &ViewCtx<'_>, lanes
             ])
             .areas(inner);
             caption = render_lane(frame, plot, ctx, strip.lane);
+            overlays::add_chord(ctx, lane, &mut caption);
             placed.push(Placed { lane, above, plot });
         }
         let title = LaneFrame::new(lane.title, ctx.theme.stem(lane.id), ctx.theme)
@@ -305,7 +372,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, ctx: &ViewCtx<'_>, lanes
         let axis = TimeAxis::new(0.0, f64::from(ctx.columns));
         let cursor = CursorOverlay::new(axis, f64::from(column) + 0.5, ctx.theme);
         frame.render_widget(cursor, ruler);
-        for lane in &placed {
+        // At Cycle zoom it is the left edge, and not all of the plot is about time.
+        for lane in placed.iter().filter(|_| ctx.zoom != Zoom::Cycle) {
             frame.render_widget(cursor, lane.plot);
         }
     }
@@ -392,6 +460,7 @@ fn envelope(ctx: &ViewCtx<'_>, lane: &LaneData, parts: usize) -> (Vec<(f32, f32)
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, LazyLock};
+    use std::time::Instant;
 
     use mg_core::testsignal::white_noise;
     use mg_core::{AudioBuffer, SAMPLE_RATE};
@@ -443,6 +512,19 @@ mod tests {
         };
         terminal.draw(frame).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    /// [`draw`], once everything is computed in the background.
+    fn draw_finished(scene: &Scene<'_>, lanes: &[Lane], width: u16, height: u16) -> Buffer {
+        let start = Instant::now();
+        loop {
+            let buffer = draw(scene, lanes, width, height);
+            if lanes.iter().all(Lane::is_idle) {
+                return buffer;
+            }
+            assert!(start.elapsed().as_secs() < 60, "still computing");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -566,7 +648,7 @@ mod tests {
         );
         // In the other levels every lane has its plot.
         let phrase = draw(&scene(Zoom::Phrase, 0.1, 1.0), &lanes, 60, 20);
-        assert!(row(&phrase, 1).contains("not implemented"));
+        assert!(row(&phrase, 1).starts_with("▌ Vocals"));
         assert_ne!(phrase[(22, 4)].symbol(), " ");
     }
 
@@ -607,7 +689,7 @@ mod tests {
             let at = |cursor| {
                 let mut scene = scene(Zoom::Phrase, cursor, duration);
                 scene.scale.phrase = phrase;
-                draw(&scene, &lanes, width, 12)
+                draw_finished(&scene, &lanes, width, 12)
             };
             let plot = width - 1;
             let column = f64::from(Scale::PHRASE_S[phrase]) / f64::from(plot);
@@ -620,8 +702,14 @@ mod tests {
                     .collect();
                 prop_assert_eq!(cursor, [1 + plot / 3]);
             }
+            let cursor = 1 + plot / 3;
             for y in [2, 3, 4, 5, 8, 9, 10, 11] {
                 for x in 1..width - 1 {
+                    // In the first lane the names of the notes stand still, and the cursor
+                    // changes the colours of the spectrogram.
+                    if y < 6 && (x < 3 || x == cursor || x + 1 == cursor) {
+                        continue;
+                    }
                     let (old, new) = (&now[(x + 1, y)], &next[(x, y)]);
                     prop_assert_eq!((old.symbol(), old.fg), (new.symbol(), new.fg), "{} {}", x, y);
                 }

@@ -127,6 +127,20 @@ EnvelopePyramid::query_rms_into(&self, t0: Seconds, t1: Seconds, columns: usize,
 EnvelopeWidget::body(self, rms: &[f32]) -> Self
 ```
 
+Added by step 10:
+
+```rust
+// mg-analysis: hop 512, and a window of 2048, or 4096 when fmin is below 60 Hz
+PitchConfig::for_range(fmin: f32, fmax: f32) -> PitchConfig   // const
+```
+
+Added by step 12:
+
+```rust
+// mg-analysis: `detect` with other thresholds than `DrumConfig::default()`
+drums::detect_with(mono: &[f32], sr: u32, cfg: &DrumConfig) -> Vec<DrumEvent>
+```
+
 Analysis entry points in `mg-analysis`. Step 01 creates them as stubs that
 return empty results, so the pipeline runs end to end from the first day and
 each analysis step only fills in a body:
@@ -141,6 +155,13 @@ sinusoid::analyze_frame(window: &[f32], sr: u32, k: usize) -> Vec<Partial>
 sinusoid::resynthesize(mono: &[f32], sr: u32, k: usize) -> Vec<f32>
 sinusoid::residual_db(original: &[f32], model: &[f32]) -> f32
 sinusoid::format_equation(partials: &[Partial], max_width: usize) -> String
+```
+
+Added by step 15 (nothing existing changed):
+
+```rust
+sinusoid::frame_residual_db(window: &[f32], sr: u32, k: usize) -> f32
+sinusoid::harmonic_amplitudes(window: &[f32], sr: u32, f0: f32, n: usize) -> Vec<f32>
 ```
 
 Cache layout:
@@ -469,7 +490,7 @@ Extra tests each step owes, beyond its own acceptance list:
 | 12 drums | events sorted and inside the file; strength and confidence in 0..1 | — | event rate between 0.5 and 25 per second on the drums stem |
 | 13 chords | segments contiguous, non-overlapping, covering the range | — | same as left on real stems |
 | 14 lanes UI | random key sequences never panic with 0 to 6 lanes; for any position, window length and width the cursor keeps its column, and one column further on the lanes show the same, moved by one column; RMS queries equal brute force and never exceed the peaks; for any series of clock readings the smoothed position never runs backwards while playing and stays within one block of the clock | random keys for 20 s with stems loaded; both terminal sizes | open each recording through the full pipeline without error; from its middle, the Phrase view changes at least 10 times in a second of playback |
-| 15 equation | residual never increases with K; output length equals input; no NaN for any input including silence | — | residual at K = 64 is better than at K = 1 on every stem |
+| 15 equation | residual never increases with K, exactly for one window and within 0.5 % of the signal's energy for the rebuilt sound (approved by the user on 2026-12-30); output length equals input; no NaN for any input including silence | — | residual at K = 64 is better than at K = 1 on every stem |
 | 16, 17, 18 views | render never panics for any cursor, window or missing analysis; at Phrase zoom, one column further on the plot is the same, moved by one column, apart from fixed labels | random keys for 20 s in that zoom level; both terminal sizes | view renders at ten random positions of each recording |
 | 19 polish | arbitrary config file contents never panic | random keys with help and progress screens involved | — |
 | 22 harness | — | its own fixture tests | — |

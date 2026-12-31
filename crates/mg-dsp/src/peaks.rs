@@ -84,8 +84,13 @@ pub fn spectral_peaks_into(
     sort_strongest_first(out);
 }
 
+/// Of peaks with exactly the same height the lowest comes first, so that the order does
+/// not depend on how many there are.
 fn sort_strongest_first(peaks: &mut [Partial]) {
-    peaks.sort_unstable_by(|a, b| b.amp.total_cmp(&a.amp));
+    peaks.sort_unstable_by(|a, b| {
+        let by_height = b.amp.total_cmp(&a.amp);
+        by_height.then(a.freq_hz.total_cmp(&b.freq_hz))
+    });
 }
 
 fn magnitude(bin: Complex<f32>) -> f64 {
@@ -212,6 +217,24 @@ mod tests {
         let peaks = peaks_of(&x, 4096, 4096, 2);
         assert!((peaks[0].amp - 0.5).abs() < 1e-3, "{peaks:?}");
         assert!((peaks[1].amp - 0.45).abs() < 1e-3, "{peaks:?}");
+    }
+
+    /// However many are asked for, the same ones come first.
+    #[test]
+    fn peaks_of_the_same_height_are_in_order_of_frequency() {
+        // A peak in every fourth bin, with one of three heights.
+        let mut spectrum = vec![Complex::default(); 1_025];
+        for i in 1..256 {
+            spectrum[4 * i].re = [1.0, 3.0, 2.0, 2.0, 1.0][i * i % 5];
+        }
+        let all = spectral_peaks(&spectrum, SR, 2_048, usize::MAX);
+        assert_eq!(all.len(), 255);
+        let is_before =
+            |a: &Partial, b: &Partial| a.amp > b.amp || (a.amp == b.amp && a.freq_hz < b.freq_hz);
+        assert!(all.is_sorted_by(is_before), "{all:?}");
+        for max in [1, 10, 60, 150] {
+            assert_eq!(spectral_peaks(&spectrum, SR, 2_048, max), all[..max]);
+        }
     }
 
     #[test]

@@ -4,10 +4,11 @@ A terminal "microscope for songs", written in Rust. The goal: open an audio
 file and see one lane per instrument, in sync with playback, at three scales:
 the whole song, a phrase, and a single cycle of the wave.
 
-The project is at an early stage. Version 0.2.0 separates a song into
-instruments and shows the loudness of each in its own lane, in a view that
-scrolls with the music. Lanes can be muted and soloed. Pitch, beats, drum hits,
-chords and the formula of a sound are still to come.
+The project is at an early stage. Version 0.3.0 separates a song into
+instruments and shows, in a view that scrolls with the music, the notes of each
+one and the drum hits on a beat grid. The whole song is shown with its bars and
+chords, and a single sound as a wave with the equation that describes it, which
+can also be heard. Lanes can be muted and soloed.
 
 ## Use
 
@@ -27,20 +28,42 @@ must have at least 100 columns and 30 rows.
 | `↑` `↓` | choose a lane |
 | `m` `s` | mute or solo the chosen lane |
 | `h` | show or hide the lanes that are much quieter than the song |
-| `1` `2` `3` | whole song, phrase (2 to 20 seconds), cycle (10 to 50 milliseconds) |
+| `1` `2` `3` | whole song, phrase (2 to 20 seconds), cycle (3 to 8 waves of a note, or 10 to 50 milliseconds where there is no pitch) |
 | `+` `-` | longer or shorter window |
+| `e` | cycle only: hear the equation in place of the chosen lane, and again to go back |
+| `k` `K` | cycle only: fewer or more terms in the equation (1 to 64) |
 | `q` | quit |
 
 A song opens as a phrase of 6 seconds. The strip above the lanes shows the
-loudness of the whole song, the part in view and the position. In the bars, the
-solid body is the average loudness and the fainter part behind it the peaks.
-"Not implemented yet" at the top of a lane means that its bars stand in for a
-view that is still to come.
+loudness of the whole song, the part in view and the position.
 
 Without a sound device, or if the device stops responding, it says so and runs
 in silence. `--no-audio` asks for
 that directly, and `--record-output out.wav` then saves what would have been
 heard. `musicgraph --help` lists all options.
+
+### What the three views show
+
+- **Whole song:** the loudness of each lane, with bar lines, drum hits as dots and
+  chord names above the guitar. In the bars, the solid body is the average loudness
+  and the fainter part behind it the peaks.
+- **Phrase:** one row per semitone, brighter where a note is louder. The line over
+  it is the pitch, with gaps where there is no clear one. The title of the lane
+  names the pitch at the cursor. The drums have rows for kick, snare, hi-hat and
+  other hits, and the title says how early or late the last hit was. Chord names
+  are shown here, too. Dimmed ones are unsure.
+- **Cycle:** the wave of the chosen lane, which stands still while a note is held,
+  the equation for it, and its harmonics. The equation is a sum of cosines. With
+  one term a note sounds like a pure tone, with more terms closer to the original.
+
+Pitch is followed for vocals, bass and guitar only. Other and piano show their
+notes in the phrase view without a line or a named pitch. In the cycle view the
+waves of other, piano and drums do not stand still, and a spectrum takes the place
+of the harmonics.
+
+Beats, bars, chords, drum hits and pitches are found by the program and can be
+wrong. Bars are always counted in fours, and large changes of tempo are not
+followed. A mute or solo stays on when `h` hides the lane.
 
 ### The first time a song is opened
 
